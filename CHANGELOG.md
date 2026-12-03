@@ -7,6 +7,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.4.1] — 2026-12-04
+
+### Fixed
+- **Desktop notifications in the Linux binary.** The PyInstaller-frozen
+  app launched `notify-send` with the bundle's `LD_LIBRARY_PATH`, so it
+  could load the app's bundled libraries instead of the system ones and
+  fail silently. It now gets the original library path back, like links
+  opened from the About tab (shared helper `services/frozen_env.py`).
+  Installs from PyPI were not affected and still inherit the environment
+  unchanged.
+
 ### Changed
 - **macOS binary built in onedir mode.** PyInstaller deprecates a
   single-file executable inside a `.app` bundle (an error from
