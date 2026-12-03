@@ -4,10 +4,15 @@ name: Release binaries to GitHub
 # the Python wheel to PyPI; this one builds standalone binaries for end
 # users who don't want to install Python and attaches them to the GitHub
 # Release page.
+#
+# It can also be started by hand (Actions tab or `gh workflow run
+# release.yml --ref main`) to test the builds before tagging: the binaries
+# are then only uploaded as run artifacts and no Release is created.
 on:
   push:
     tags:
       - "v*.*.*"
+  workflow_dispatch:
 
 permissions:
   contents: write   # required by softprops/action-gh-release
@@ -45,7 +50,7 @@ jobs:
           # Pillow: required by PyInstaller to convert our PNG icon to
           # native formats (.ico on Windows, .icns on macOS .app bundles).
           # Without it, the EXE/BUNDLE assemble step raises ValueError.
-          python -m pip install "pyinstaller>=6.0" pillow
+          python -m pip install "pyinstaller>=6.22,<7" "pillow>=13,<14"
 
       - name: Install xvfb (Linux only — pynput needs DISPLAY at import for the build)
         if: runner.os == 'Linux'
@@ -69,11 +74,19 @@ jobs:
         shell: bash
         run: mv dist/pyautoclick.exe "dist/${{ matrix.asset_name }}"
 
+      # ditto, not zip -r: the onedir .app contains symlinks that zip -r
+      # would replace with copies, breaking the bundle layout.
       - name: Package macOS artifact (.app bundle, zipped)
         if: runner.os == 'macOS'
         run: |
           cd dist
-          zip -r "${{ matrix.asset_name }}" PyAutoClick.app
+          ditto -c -k --sequesterRsrc --keepParent PyAutoClick.app "${{ matrix.asset_name }}"
+
+      - name: Sanity-check the macOS bundle
+        if: runner.os == 'macOS'
+        run: |
+          test -x dist/PyAutoClick.app/Contents/MacOS/pyautoclick
+          /usr/libexec/PlistBuddy -c "Print :CFBundleShortVersionString" dist/PyAutoClick.app/Contents/Info.plist
 
       - name: Sanity-check the binary launches
         # Just ``--version`` would be cleaner, but the app has no CLI yet —
@@ -127,6 +140,7 @@ jobs:
   # ---------------------------------------------------------------------
   publish-release:
     name: Create GitHub Release
+    if: startsWith(github.ref, 'refs/tags/v')   # manual runs only build
     needs: [build-binary, build-python-dist]
     runs-on: ubuntu-latest
     timeout-minutes: 5

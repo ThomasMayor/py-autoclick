@@ -7,6 +7,19 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Changed
+- **macOS binary built in onedir mode.** PyInstaller deprecates a
+  single-file executable inside a `.app` bundle (an error from
+  PyInstaller 7.0); the bundle now holds its libraries alongside the
+  executable, which is the supported layout and starts faster (nothing to
+  unpack at launch). Linux and Windows binaries stay single-file.
+- **Release workflow:** PyInstaller and Pillow are bounded
+  (`pyinstaller>=6.22,<7`, `pillow>=13,<14`) so a new major cannot break a
+  release unannounced; the `.app` is zipped with `ditto`, which keeps the
+  bundle's symlinks; a macOS step checks the bundle's executable and
+  version; and the workflow can be started by hand to test the builds
+  without publishing anything.
+
 ## [0.4.0] — 2026-12-04
 
 ### Added

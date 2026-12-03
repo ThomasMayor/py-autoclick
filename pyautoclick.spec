@@ -1,13 +1,16 @@
 # -*- mode: python ; coding: utf-8 -*-
-"""PyInstaller build spec for py-autoclick — single-file, GUI-mode, multi-OS.
+"""PyInstaller build spec for py-autoclick — GUI-mode, multi-OS.
 
 Driven by .github/workflows/release.yml at tag time. Produces:
-  - Linux:   ./dist/pyautoclick                 (ELF binary)
-  - Windows: ./dist/pyautoclick.exe              (PE binary, no console)
-  - macOS:   ./dist/PyAutoClick.app              (.app bundle, no console)
+  - Linux:   ./dist/pyautoclick                 (single-file ELF binary)
+  - Windows: ./dist/pyautoclick.exe              (single-file PE binary, no console)
+  - macOS:   ./dist/PyAutoClick.app              (onedir .app bundle, no console)
+
+macOS uses onedir: a .app bundle cannot be a single file, and PyInstaller
+deprecates onefile + BUNDLE (an error from PyInstaller 7.0).
 
 Local build (any OS):
-    pip install pyinstaller>=6.0
+    pip install "pyinstaller>=6.22,<7" "pillow>=13,<14"
     pyinstaller pyautoclick.spec --clean --noconfirm
 """
 
@@ -55,19 +58,12 @@ a = Analysis(
 
 pyz = PYZ(a.pure)
 
-exe = EXE(
-    pyz,
-    a.scripts,
-    a.binaries,
-    a.datas,
-    [],
+exe_options = dict(
     name="pyautoclick",
     debug=False,
     bootloader_ignore_signals=False,
     strip=False,
     upx=False,
-    upx_exclude=[],
-    runtime_tmpdir=None,
     console=False,           # GUI app — no console window on Windows
     disable_windowed_traceback=False,
     argv_emulation=False,
@@ -77,13 +73,36 @@ exe = EXE(
     icon=icon_arg,
 )
 
+if sys.platform == "darwin":
+    exe = EXE(pyz, a.scripts, [], exclude_binaries=True, **exe_options)
+    coll = COLLECT(
+        exe,
+        a.binaries,
+        a.datas,
+        strip=False,
+        upx=False,
+        upx_exclude=[],
+        name="pyautoclick",
+    )
+else:
+    exe = EXE(
+        pyz,
+        a.scripts,
+        a.binaries,
+        a.datas,
+        [],
+        upx_exclude=[],
+        runtime_tmpdir=None,
+        **exe_options,
+    )
+
 
 # macOS: wrap the binary in a proper .app bundle so it can be double-clicked
 # from Finder. The Info.plist declares the Accessibility usage string that
 # macOS requires when the app asks for global input capture.
 if sys.platform == "darwin":
     app = BUNDLE(  # noqa: F841 — picked up by PyInstaller via the global
-        exe,
+        coll,
         name="PyAutoClick.app",
         icon=icon_arg,
         bundle_identifier="com.thomasmayor.pyautoclick",
