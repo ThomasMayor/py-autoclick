@@ -6,18 +6,6 @@ on:
   pull_request:
     branches: [main]
 
-# Force every JavaScript action (including transitive ones — e.g.
-# actions/github-script that codecov-action depends on internally) to run
-# under Node 24. Without this opt-in, deprecation annotations leak from
-# any sub-action that hasn't been re-pinned yet. Mandatory after 2026-06-02,
-# we set it now to surface incompatibilities early.
-env:
-  FORCE_JAVASCRIPT_ACTIONS_TO_NODE24: "true"
-
-# Action versions are pinned to majors that ship Node 24 binaries — Node 20
-# is being removed from GitHub runners on 2026-09-16. See:
-# https://github.blog/changelog/2024-...-actions-deprecating-node20
-
 jobs:
   test:
     name: Test on ${{ matrix.os }} / Python ${{ matrix.python-version }}
@@ -27,7 +15,7 @@ jobs:
       fail-fast: false
       matrix:
         os: [ubuntu-latest, windows-latest, macos-latest]
-        python-version: ["3.10", "3.11", "3.12"]
+        python-version: ["3.11", "3.12", "3.13", "3.14"]
 
     steps:
       - uses: actions/checkout@v7
@@ -66,12 +54,9 @@ jobs:
         if: runner.os == 'Linux'
         run: xvfb-run --auto-servernum pytest -v
 
-      # Coverage upload via the Codecov CLI directly — avoids the
-      # `codecov-action` JS wrapper and its transitive `actions/github-script`
-      # dependency, which still targets Node 20 even with
-      # FORCE_JAVASCRIPT_ACTIONS_TO_NODE24 (the env var forces it to RUN on
-      # Node 24 but GitHub still annotates the manifest mismatch).
-      # The CLI is a static binary; nothing JS, nothing transitive.
+      # Coverage upload via the Codecov CLI directly rather than the
+      # `codecov-action` JS wrapper: a static binary has no Node runtime and
+      # no transitive actions to keep up to date.
       # || true: a Codecov outage must not red the build.
       - name: Upload coverage to Codecov
         if: runner.os == 'Linux' && matrix.python-version == '3.12' && hashFiles('coverage.xml') != ''

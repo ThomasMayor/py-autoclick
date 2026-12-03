@@ -28,8 +28,19 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `linux_only` tests) sat right at the gate. The loops now have
   deterministic tests (recording controller, `threading.Event` waits,
   `shutdown()` + join), and `core/clicker.py` coverage is a stable 96.6 %.
+- **Cross-process lock test failed on Python 3.14.** It waited for the
+  child process with `time.sleep(0.1)`; Python 3.14 starts children with
+  `forkserver` on Linux (about 40 ms plus re-imports, instead of 4 ms with
+  `fork`), so the parent sometimes took the lock first. The child now
+  signals with a `multiprocessing.Event` once it holds the lock.
 
 ### Changed
+- **Python 3.11 to 3.14 supported; Python 3.10 dropped** (end of life in
+  October 2026). `requires-python` is now `>=3.11`, CI tests 3.11, 3.12,
+  3.13 and 3.14 on Linux, Windows and macOS, and `tomli` is no longer
+  needed (`tomllib` is in the standard library since 3.11).
+- **CI: removed `FORCE_JAVASCRIPT_ACTIONS_TO_NODE24`.** Every action now
+  ships a Node 24 runtime of its own, so the opt-in no longer does anything.
 - **Default window width 880 → 940 px, minimum 820 → 880 px**, so the
   7-tab row fits in Italian and Russian (the longest translations).
 - **Dev dependencies bumped to their current majors:** `pytest` 9,

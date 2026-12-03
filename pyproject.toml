@@ -8,7 +8,7 @@ version = "0.3.5"
 description = "Hold-to-click and auto-click with global hotkeys, multi-language UI."
 readme = "README.md"
 license = { file = "LICENSE" }
-requires-python = ">=3.10"
+requires-python = ">=3.11"
 authors = [{ name = "Thomas Mayor", email = "thomas.mayor.ge@gmail.com" }]
 keywords = ["autoclicker", "auto-click", "tkinter", "pynput", "linux", "desktop"]
 classifiers = [
@@ -20,9 +20,10 @@ classifiers = [
     "Operating System :: MacOS :: MacOS X",
     "Operating System :: Microsoft :: Windows",
     "Programming Language :: Python :: 3",
-    "Programming Language :: Python :: 3.10",
     "Programming Language :: Python :: 3.11",
     "Programming Language :: Python :: 3.12",
+    "Programming Language :: Python :: 3.13",
+    "Programming Language :: Python :: 3.14",
     "Topic :: Desktop Environment",
     "Topic :: Utilities",
 ]
@@ -37,7 +38,6 @@ dev = [
     "pytest-cov>=7.0,<8",
     "ruff>=0.17,<0.18",
     "mypy>=2.0,<3",
-    "tomli>=2.0,<3; python_version < '3.11'",
 ]
 
 [project.scripts]
@@ -70,7 +70,7 @@ packages = ["pyautoclick"]
 # ---- Ruff (lint + format) ----
 [tool.ruff]
 line-length = 100
-target-version = "py310"
+target-version = "py311"
 extend-exclude = ["__pycache__", ".venv", "build", "dist"]
 
 [tool.ruff.lint]
@@ -113,7 +113,7 @@ ignore = [
 # Pragmatic config: strict on the typed business core, lenient on the UI layer
 # where tkinter callbacks have inherently weak signatures.
 [tool.mypy]
-python_version = "3.10"
+python_version = "3.11"
 warn_unused_configs = true
 no_implicit_optional = true
 warn_redundant_casts = true

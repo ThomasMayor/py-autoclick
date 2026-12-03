@@ -110,7 +110,7 @@ UI tabs are independent classes inheriting from `BaseTab`. The `App` orchestrato
 
 ## Requirements
 
-- Python 3.10+
+- Python 3.11+
 - Linux (X11 fully supported; Wayland with limitations — see below)
 - `pynput`, `sv-ttk` (installed automatically via pip)
 - Optional: `notify-send` (`libnotify-bin` on Debian/Ubuntu) for desktop notifications

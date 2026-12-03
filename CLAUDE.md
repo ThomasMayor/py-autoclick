@@ -1018,5 +1018,5 @@ recording controller replaces the pynput controller, tests wait on a
 | `python -m py_compile` | Syntax check | `find pyautoclick -name '*.py' -exec python3 -m py_compile {} +` |
 
 CI mirrors all of these on every push (Linux/Win/macOS × Python
-3.10/3.11/3.12). A green local run does not guarantee a green CI run
+3.11/3.12/3.13/3.14). A green local run does not guarantee a green CI run
 because of OS differences — but a red local run guarantees a red CI run.

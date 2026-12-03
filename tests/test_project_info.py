@@ -8,7 +8,7 @@ them would make the About tab lie. These tests fail on any drift.
 from __future__ import annotations
 
 import re
-import sys
+import tomllib
 from pathlib import Path
 
 import pytest
@@ -22,11 +22,6 @@ from pyautoclick.project_info import (
     PROJECT_URL,
 )
 from pyautoclick.services.links import is_openable
-
-if sys.version_info >= (3, 11):
-    import tomllib
-else:
-    import tomli as tomllib
 
 ROOT = Path(__file__).resolve().parents[1]
 
