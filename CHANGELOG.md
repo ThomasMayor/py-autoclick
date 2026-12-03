@@ -7,6 +7,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Security
+- **Windows and macOS binaries now bundle an up-to-date Python.** They
+  were built with Python 3.12, a security-only branch for which
+  python.org publishes no Windows/macOS installers after 3.12.10, so they
+  shipped without the fixes of 3.12.11–3.12.16 (tarfile, ssl, urllib,
+  expat, webbrowser, http.cookies, among others). Release binaries and
+  the PyPI wheel are now built with Python 3.14, a branch still in full
+  support on every OS. The app does not extract archives, parse untrusted
+  XML/HTML or run a server, so its exposure was low.
+
 ## [0.4.1] — 2026-12-04
 
 ### Fixed

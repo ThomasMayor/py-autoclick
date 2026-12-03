@@ -987,6 +987,31 @@ recording controller replaces the pynput controller, tests wait on a
    `coverage json --show-contexts`. A line covered by an unrelated test
    or by another test's `setup` phase is a race, not coverage.
 
+### Pitfall #15 — Binaries built with a security-only Python branch ship a stale runtime
+
+**Symptom**: `pip-audit` is clean, yet the Windows and macOS binaries of
+v0.4.1 bundled Python 3.12.10 while the Linux one bundled 3.12.16
+(visible as `pythonLocation` in the release logs).
+
+**Cause**: once a CPython branch enters its security-only phase,
+python.org publishes source releases only; `actions/setup-python` then
+serves the last Windows/macOS installer (3.12.10), while Linux gets the
+newest patch. PyInstaller embeds that interpreter, so ~60 security fixes
+(about 15 CVEs) were missing from two of the three binaries.
+
+**Fix**: `release.yml` and `publish.yml` build with Python 3.14, a
+branch in full support with installers on every OS.
+
+**Prevention**:
+
+1. Build distributed binaries with the newest Python branch that still
+   ships Windows/macOS installers; bump it every year (October) when that
+   branch moves to security-only.
+2. After each release, compare the `pythonLocation` lines of the three
+   build jobs in the release logs: the patch versions must match.
+3. `pip-audit` does not cover the interpreter or the libraries bundled
+   with it (OpenSSL, expat, Tcl/Tk): check those separately.
+
 ---
 
 ## 7. When in doubt

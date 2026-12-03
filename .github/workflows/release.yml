@@ -39,9 +39,12 @@ jobs:
     steps:
       - uses: actions/checkout@v7
 
+      # Python 3.14, not an older branch: once a branch is security-only,
+      # python.org ships no Windows/macOS installers, so those binaries
+      # would bundle a runtime missing its later security fixes.
       - uses: actions/setup-python@v7
         with:
-          python-version: "3.12"
+          python-version: "3.14"
 
       - name: Install package + PyInstaller
         run: |
@@ -124,7 +127,7 @@ jobs:
       - uses: actions/checkout@v7
       - uses: actions/setup-python@v7
         with:
-          python-version: "3.12"
+          python-version: "3.14"
       - name: Build sdist + wheel
         run: |
           python -m pip install --upgrade pip build
