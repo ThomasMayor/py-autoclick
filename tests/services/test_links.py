@@ -9,7 +9,7 @@ from unittest.mock import patch
 
 import pytest
 
-from pyautoclick.services.links import is_openable, open_url, system_environ
+from pyautoclick.services.links import is_openable, open_url
 
 PROJECT = "https://github.com/ThomasMayor/py-autoclick"
 
@@ -62,31 +62,6 @@ class TestIsOpenable:
     @pytest.mark.parametrize("value", [None, 42, ["https://example.com"], {"u": 1}])
     def test_refuses_non_strings(self, value):
         assert is_openable(value) is False, f"{value!r} is not a URL string"  # type: ignore[arg-type]
-
-
-class TestSystemEnviron:
-    def test_restores_original_library_path(self):
-        env = system_environ({"LD_LIBRARY_PATH": "/tmp/_MEI1", "LD_LIBRARY_PATH_ORIG": "/usr/lib"})
-
-        assert env["LD_LIBRARY_PATH"] == "/usr/lib", "original path must be restored"
-
-    def test_drops_bundle_path_when_there_was_no_original(self):
-        env = system_environ({"LD_LIBRARY_PATH": "/tmp/_MEI1", "HOME": "/home/u"})
-
-        assert "LD_LIBRARY_PATH" not in env, "bundle path must not leak to system programs"
-        assert env["HOME"] == "/home/u", "unrelated variables must be kept"
-
-    def test_restores_empty_original(self):
-        env = system_environ({"LD_LIBRARY_PATH": "/tmp/_MEI1", "LD_LIBRARY_PATH_ORIG": ""})
-
-        assert env["LD_LIBRARY_PATH"] == "", "an empty original is still the original"
-
-    def test_does_not_mutate_input(self):
-        source = {"LD_LIBRARY_PATH": "/tmp/_MEI1"}
-
-        system_environ(source)
-
-        assert source == {"LD_LIBRARY_PATH": "/tmp/_MEI1"}, "input mapping must stay untouched"
 
 
 class TestOpenUrl:

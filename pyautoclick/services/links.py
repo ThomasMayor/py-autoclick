@@ -1,11 +1,9 @@
 """Open web and mail links in the user's default application.
 
-Uses :mod:`webbrowser`, except in a PyInstaller-frozen app on Linux: the
-bootloader prepends its bundle directory to ``LD_LIBRARY_PATH`` (keeping the
-original in ``LD_LIBRARY_PATH_ORIG``), and a browser launched with that
-environment may load our bundled libraries and fail to start. There we call
-``xdg-open`` ourselves with the original library path restored, as the
-PyInstaller documentation recommends.
+Uses :mod:`webbrowser`, except in a PyInstaller-frozen app on Linux, where a
+browser started with the bundle's ``LD_LIBRARY_PATH`` may fail to start
+(see :mod:`pyautoclick.services.frozen_env`). There we call ``xdg-open``
+ourselves with the original library path restored.
 
 Only ``http``, ``https`` and ``mailto`` URLs are opened; anything else is
 refused, so a value starting with ``-`` can never reach ``xdg-open`` as an
@@ -15,19 +13,16 @@ option.
 from __future__ import annotations
 
 import logging
-import os
 import shutil
 import subprocess
-import sys
 import webbrowser
-from collections.abc import Mapping
 from urllib.parse import urlsplit
+
+from pyautoclick.services.frozen_env import child_environ, is_frozen_linux
 
 logger = logging.getLogger(__name__)
 
 ALLOWED_SCHEMES = frozenset({"http", "https", "mailto"})
-_LIB_PATH = "LD_LIBRARY_PATH"
-_LIB_PATH_ORIG = f"{_LIB_PATH}_ORIG"
 
 
 def _has_unsafe_char(url: str) -> bool:
@@ -54,24 +49,13 @@ def is_openable(url: str) -> bool:
     return bool(parts.netloc)
 
 
-def system_environ(environ: Mapping[str, str]) -> dict[str, str]:
-    """Copy of ``environ`` with PyInstaller's ``LD_LIBRARY_PATH`` change undone."""
-    env = dict(environ)
-    original = env.get(_LIB_PATH_ORIG)
-    if original is not None:
-        env[_LIB_PATH] = original
-    else:
-        env.pop(_LIB_PATH, None)
-    return env
-
-
 def _open_with_xdg(url: str) -> bool:
     if not shutil.which("xdg-open"):
         return False
     try:
         subprocess.Popen(
             ["xdg-open", url],
-            env=system_environ(os.environ),
+            env=child_environ(),
             stdout=subprocess.DEVNULL,
             stderr=subprocess.DEVNULL,
             start_new_session=True,
@@ -91,7 +75,7 @@ def open_url(url: str) -> bool:
     if not is_openable(url):
         logger.warning("refusing to open non-http(s)/mailto URL %r", url)
         return False
-    if sys.platform.startswith("linux") and getattr(sys, "frozen", False):
+    if is_frozen_linux():
         return _open_with_xdg(url)
     try:
         opened = webbrowser.open(url, new=2)

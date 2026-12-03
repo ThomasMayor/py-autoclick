@@ -7,6 +7,9 @@ Backends, in order of preference:
 
 If no backend is available the call is silently a no-op — notifications
 are never load-bearing.
+
+In the frozen Linux build, ``notify-send`` gets the original
+``LD_LIBRARY_PATH`` back (see :mod:`pyautoclick.services.frozen_env`).
 """
 
 from __future__ import annotations
@@ -15,6 +18,8 @@ import logging
 import shutil
 import subprocess
 import sys
+
+from pyautoclick.services.frozen_env import child_environ
 
 logger = logging.getLogger(__name__)
 
@@ -25,6 +30,7 @@ def _notify_linux(title: str, message: str) -> bool:
     try:
         subprocess.Popen(
             ["notify-send", "-a", "PyAutoClick", title, message],
+            env=child_environ(),
             stdout=subprocess.DEVNULL,
             stderr=subprocess.DEVNULL,
             start_new_session=True,

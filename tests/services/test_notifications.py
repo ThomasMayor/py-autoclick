@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import sys
 from unittest.mock import patch
 
 from pyautoclick.services.notifications import (
@@ -34,6 +35,32 @@ class TestLinuxBackend:
             with patch("subprocess.Popen", side_effect=OSError("boom")):
                 ok = _notify_linux("t", "m")
         assert ok is False
+
+    def test_frozen_build_restores_library_path(self):
+        """notify-send must not load the libraries bundled with the frozen app."""
+        bundled = {"LD_LIBRARY_PATH": "/tmp/_MEI1", "LD_LIBRARY_PATH_ORIG": "/usr/lib"}
+        with (
+            patch("sys.platform", "linux"),
+            patch.object(sys, "frozen", True, create=True),
+            patch.dict("os.environ", bundled, clear=True),
+            patch("shutil.which", return_value="/usr/bin/notify-send"),
+            patch("subprocess.Popen") as popen,
+        ):
+            ok = _notify_linux("t", "m")
+
+        assert ok is True, "launch must report success"
+        env = popen.call_args.kwargs["env"]
+        assert env["LD_LIBRARY_PATH"] == "/usr/lib", "notify-send must get the original path"
+
+    def test_unfrozen_run_inherits_environment(self):
+        with (
+            patch.object(sys, "frozen", False, create=True),
+            patch("shutil.which", return_value="/usr/bin/notify-send"),
+            patch("subprocess.Popen") as popen,
+        ):
+            _notify_linux("t", "m")
+
+        assert popen.call_args.kwargs["env"] is None, "a pip install must inherit the environment"
 
 
 class TestMacosBackend:
