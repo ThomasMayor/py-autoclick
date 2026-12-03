@@ -20,6 +20,7 @@
   "tab_hotkeys": "Scorciatoie",
   "tab_settings": "Impostazioni",
   "tab_test": "Test",
+  "tab_about": "Informazioni",
   "hold_enable": "Attiva modalità mantenuta",
   "hold_enable_tip": "Se disattivata, il pulsante di trigger non genera più clic.",
   "label_trigger": "Trigger:",
@@ -85,5 +86,10 @@
   "trigger_right": "Pulsante destro",
   "action_left": "Clic sinistro",
   "action_right": "Clic destro",
-  "action_middle": "Clic centrale"
+  "action_middle": "Clic centrale",
+  "about_version": "Versione {x}",
+  "about_description": "Clic mantenuto e clic automatico con scorciatoie da tastiera globali, interfaccia multilingue.",
+  "about_license": "Licenza: GNU GPL v3 o successiva",
+  "about_developed_by": "Sviluppato da {name}",
+  "about_bio": "Sviluppatore full-stack svizzero con sede a Ginevra, specializzato in applicazioni web, architettura software e piattaforme SaaS. Appassionato, condivido i miei progetti in open source e vedo l'IA come una leva per la qualità del software, non come un sostituto delle competenze."
 }

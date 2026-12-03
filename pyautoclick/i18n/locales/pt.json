@@ -20,6 +20,7 @@
   "tab_hotkeys": "Atalhos",
   "tab_settings": "Definições",
   "tab_test": "Teste",
+  "tab_about": "Sobre",
   "hold_enable": "Ativar modo manter",
   "hold_enable_tip": "Quando desativado, o botão de disparo deixa de gerar cliques.",
   "label_trigger": "Disparador:",
@@ -85,5 +86,10 @@
   "trigger_right": "Botão direito",
   "action_left": "Clique esquerdo",
   "action_right": "Clique direito",
-  "action_middle": "Clique do meio"
+  "action_middle": "Clique do meio",
+  "about_version": "Versão {x}",
+  "about_description": "Clique mantido e clique automático com atalhos de teclado globais, interface multilingue.",
+  "about_license": "Licença: GNU GPL v3 ou posterior",
+  "about_developed_by": "Desenvolvido por {name}",
+  "about_bio": "Programador full-stack suíço sediado em Genebra, especializado em aplicações web, arquitetura de software e plataformas SaaS. Apaixonado, partilho os meus projetos em código aberto e vejo a IA como uma alavanca para a qualidade do software, não como um substituto das competências."
 }

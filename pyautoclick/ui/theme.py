@@ -11,24 +11,41 @@ from pyautoclick.ui.colors import (
     DARK_FG,
     LIGHT_BG,
     LIGHT_FG,
+    LINK_FG_DARK,
+    LINK_FG_LIGHT,
     SELECTION_FG,
 )
-from pyautoclick.ui.constants import TOPMOST_FLASH_MS
+from pyautoclick.ui.constants import LINK_FOCUS_STYLE, LINK_STYLE, TOPMOST_FLASH_MS
 
 
 def apply_theme(name: str) -> None:
     """Apply a theme to the global ttk style. Falls back to ``clam`` if sv-ttk absent."""
+    dark = name == "dark"
     try:
         import sv_ttk
 
-        sv_ttk.set_theme("dark" if name == "dark" else "light")
+        sv_ttk.set_theme("dark" if dark else "light")
     except ImportError:
+        dark = False  # clam only has a light palette
         try:
             style = ttk.Style()
             if "clam" in style.theme_names():
                 style.theme_use("clam")
         except tk.TclError:
             pass
+    _style_links(dark)
+
+
+def _style_links(dark: bool) -> None:
+    """Link colors for the active palette; focus inverts them so it stays visible."""
+    link_fg = LINK_FG_DARK if dark else LINK_FG_LIGHT
+    background = DARK_BG if dark else LIGHT_BG
+    try:
+        style = ttk.Style()
+        style.configure(LINK_STYLE, foreground=link_fg)
+        style.configure(LINK_FOCUS_STYLE, foreground=background, background=link_fg)
+    except tk.TclError:
+        pass
 
 
 def theme_listbox(lb: tk.Listbox, theme_name: str) -> None:

@@ -5,10 +5,13 @@ from __future__ import annotations
 import os
 from unittest.mock import patch
 
+import pytest
+
 from pyautoclick.core.platform_capabilities import (
     PlatformCapabilities,
     detect,
     log_summary,
+    runtime_summary,
 )
 
 
@@ -114,3 +117,45 @@ class TestLogSummary:
         with caplog.at_level(logging.INFO, logger="pyautoclick.core.platform_capabilities"):
             log_summary(caps)
         assert any("platform:" in r.message for r in caplog.records)
+
+
+def _caps(os_name: str, display_server: str) -> PlatformCapabilities:
+    return PlatformCapabilities(
+        os_name=os_name,
+        display_server=display_server,
+        has_global_hotkeys=True,
+        has_global_mouse_events=True,
+    )
+
+
+class TestRuntimeSummary:
+    @pytest.mark.parametrize(
+        ("os_name", "display_server", "expected"),
+        [
+            ("linux", "x11", "Python 3.12.3 · Linux (X11)"),
+            ("linux", "wayland", "Python 3.12.3 · Linux (Wayland)"),
+            ("linux", "unknown", "Python 3.12.3 · Linux"),
+            ("macos", "macos", "Python 3.12.3 · macOS"),
+            ("windows", "windows", "Python 3.12.3 · Windows"),
+            ("freebsd", "unknown", "Python 3.12.3 · freebsd"),
+        ],
+    )
+    def test_formats_os_and_display(self, os_name, display_server, expected):
+        summary = runtime_summary(_caps(os_name, display_server), python_version="3.12.3")
+
+        assert summary == expected, f"unexpected summary for {os_name}/{display_server}"
+
+    def test_defaults_to_running_interpreter_version(self):
+        import platform
+
+        summary = runtime_summary(_caps("linux", "x11"))
+
+        assert summary.startswith(f"Python {platform.python_version()} "), (
+            "default must report the running interpreter"
+        )
+
+    def test_works_for_detected_capabilities(self):
+        summary = runtime_summary(detect())
+
+        assert summary.startswith("Python "), "summary must start with the Python version"
+        assert " · " in summary, "summary must separate Python and OS"

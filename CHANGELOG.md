@@ -7,7 +7,31 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+- **About tab** (last tab): app version, license, project link, author
+  name, short bio and links (email, GitHub, LinkedIn), plus a
+  `Python x.y.z · OS` line to paste into bug reports. Translated in all
+  11 languages, mirrored in RTL.
+- **Link opening service** (`services/links.py`): only `http(s)` and
+  `mailto` URLs are opened. In the Linux PyInstaller binary, the browser
+  is launched through `xdg-open` with the original `LD_LIBRARY_PATH`
+  restored, so it never loads the libraries bundled with the app.
+- **Tests guarding metadata drift:** `__version__`, the `pyproject.toml`
+  version and the macOS bundle version in `pyautoclick.spec` must match,
+  and every translation must keep the `{placeholders}` of `en.json`.
+
+### Fixed
+- **CI red on macOS (coverage 77.7–79.8 % < 80 %).** The hold and auto
+  click loops were never tested on purpose: their lines were only covered
+  when a background thread happened to run during an unrelated test, so
+  coverage depended on thread scheduling, and macOS (which skips the
+  `linux_only` tests) sat right at the gate. The loops now have
+  deterministic tests (recording controller, `threading.Event` waits,
+  `shutdown()` + join), and `core/clicker.py` coverage is a stable 96.6 %.
+
 ### Changed
+- **Default window width 880 → 940 px, minimum 820 → 880 px**, so the
+  7-tab row fits in Italian and Russian (the longest translations).
 - **Dev dependencies bumped to their current majors:** `pytest` 9,
   `pytest-cov` 7, `mypy` 2, `ruff` 0.17. `ruff` is now capped at the
   minor (`<0.18`) because every 0.x minor of ruff may ship breaking

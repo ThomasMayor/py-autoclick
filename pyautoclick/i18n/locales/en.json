@@ -19,6 +19,7 @@
   "tab_hotkeys": "Shortcuts",
   "tab_settings": "Settings",
   "tab_test": "Test",
+  "tab_about": "About",
   "hold_enable": "Enable hold mode",
   "hold_enable_tip": "When disabled, the trigger button no longer fires clicks.",
   "label_trigger": "Trigger:",
@@ -84,5 +85,10 @@
   "trigger_right": "Right button",
   "action_left": "Left click",
   "action_right": "Right click",
-  "action_middle": "Middle click"
+  "action_middle": "Middle click",
+  "about_version": "Version {x}",
+  "about_description": "Hold-to-click and auto-click with global hotkeys, multilingual interface.",
+  "about_license": "License: GNU GPL v3 or later",
+  "about_developed_by": "Developed by {name}",
+  "about_bio": "Swiss full-stack developer based in Geneva, specializing in web applications, software architecture and SaaS platforms. Passionate about my craft, I share my projects as open source and see AI as a lever for software quality, not a substitute for skills."
 }

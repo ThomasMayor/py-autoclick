@@ -19,6 +19,7 @@
   "tab_hotkeys": "Raccourcis",
   "tab_settings": "Paramètres",
   "tab_test": "Test",
+  "tab_about": "À propos",
   "hold_enable": "Activer le mode maintenu",
   "hold_enable_tip": "Si désactivé, le bouton déclencheur ne provoque plus de clics.",
   "label_trigger": "Déclencheur :",
@@ -84,5 +85,10 @@
   "trigger_right": "Bouton droit",
   "action_left": "Clic gauche",
   "action_right": "Clic droit",
-  "action_middle": "Clic milieu"
+  "action_middle": "Clic milieu",
+  "about_version": "Version {x}",
+  "about_description": "Clic maintenu et clic automatique avec raccourcis clavier globaux, interface multilingue.",
+  "about_license": "Licence : GNU GPL v3 ou ultérieure",
+  "about_developed_by": "Développé par {name}",
+  "about_bio": "Développeur full-stack suisse basé à Genève, spécialisé en applications web, architecture logicielle et plateformes SaaS. Passionné, je partage mes projets en open source et vois l’IA comme un levier pour la qualité logicielle, non comme un substitut aux compétences."
 }

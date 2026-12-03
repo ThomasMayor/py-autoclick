@@ -16,6 +16,10 @@ LIGHT_FG = "#1a1a1a"
 ACCENT_BLUE = "#3b82f6"  # default selection / focus highlight
 SELECTION_FG = "#ffffff"
 
+# ---- Hyperlinks (per theme: ACCENT_BLUE is too pale on the light background) ----
+LINK_FG_DARK = "#60a5fa"
+LINK_FG_LIGHT = "#1d4ed8"
+
 # ---- Tooltip (theme-agnostic, dark for contrast on most backgrounds) ----
 TOOLTIP_BG = "#2b2b2b"
 TOOLTIP_FG = "#eaeaea"

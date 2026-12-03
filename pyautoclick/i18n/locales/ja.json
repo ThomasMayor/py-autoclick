@@ -21,6 +21,7 @@
   "tab_hotkeys": "ショートカット",
   "tab_settings": "設定",
   "tab_test": "テスト",
+  "tab_about": "アプリについて",
   "hold_enable": "ホールドモードを有効化",
   "hold_enable_tip": "無効にすると、トリガーボタンを押してもクリックされません。",
   "label_trigger": "トリガー:",
@@ -86,5 +87,10 @@
   "trigger_right": "右ボタン",
   "action_left": "左クリック",
   "action_right": "右クリック",
-  "action_middle": "中クリック"
+  "action_middle": "中クリック",
+  "about_version": "バージョン {x}",
+  "about_description": "ホールドクリックと自動クリック、グローバルショートカット対応、多言語インターフェース。",
+  "about_license": "ライセンス: GNU GPL v3 以降",
+  "about_developed_by": "開発者: {name}",
+  "about_bio": "ジュネーブを拠点とするスイスのフルスタック開発者。Web アプリケーション、ソフトウェアアーキテクチャ、SaaS プラットフォームを専門とし、情熱を持ってプロジェクトをオープンソースで公開しています。AI はスキルの代わりではなく、ソフトウェア品質を高める手段だと考えています。"
 }

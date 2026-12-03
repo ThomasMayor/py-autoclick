@@ -20,6 +20,7 @@
   "tab_hotkeys": "Kürzel",
   "tab_settings": "Einstellungen",
   "tab_test": "Test",
+  "tab_about": "Über",
   "hold_enable": "Halten-Modus aktivieren",
   "hold_enable_tip": "Wenn deaktiviert, löst die Auslösertaste keine Klicks mehr aus.",
   "label_trigger": "Auslöser:",
@@ -85,5 +86,10 @@
   "trigger_right": "Rechte Taste",
   "action_left": "Linksklick",
   "action_right": "Rechtsklick",
-  "action_middle": "Mittelklick"
+  "action_middle": "Mittelklick",
+  "about_version": "Version {x}",
+  "about_description": "Klicken durch Halten und automatisches Klicken mit globalen Tastenkürzeln, mehrsprachige Oberfläche.",
+  "about_license": "Lizenz: GNU GPL v3 oder neuer",
+  "about_developed_by": "Entwickelt von {name}",
+  "about_bio": "Schweizer Full-Stack-Entwickler in Genf, spezialisiert auf Webanwendungen, Softwarearchitektur und SaaS-Plattformen. Aus Leidenschaft teile ich meine Projekte als Open Source und sehe KI als Hebel für Softwarequalität, nicht als Ersatz für Kompetenz."
 }

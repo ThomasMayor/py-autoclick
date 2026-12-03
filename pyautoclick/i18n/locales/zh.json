@@ -21,6 +21,7 @@
   "tab_hotkeys": "快捷键",
   "tab_settings": "设置",
   "tab_test": "测试",
+  "tab_about": "关于",
   "hold_enable": "启用按住模式",
   "hold_enable_tip": "禁用后,触发按钮不再产生点击。",
   "label_trigger": "触发按钮:",
@@ -86,5 +87,10 @@
   "trigger_right": "右键",
   "action_left": "左键单击",
   "action_right": "右键单击",
-  "action_middle": "中键单击"
+  "action_middle": "中键单击",
+  "about_version": "版本 {x}",
+  "about_description": "按住连点与自动点击,支持全局快捷键,多语言界面。",
+  "about_license": "许可证: GNU GPL v3 或更高版本",
+  "about_developed_by": "开发者: {name}",
+  "about_bio": "常驻日内瓦的瑞士全栈开发者,专注于 Web 应用、软件架构和 SaaS 平台。我热衷于以开源形式分享项目,并将 AI 视为提升软件质量的杠杆,而非能力的替代品。"
 }

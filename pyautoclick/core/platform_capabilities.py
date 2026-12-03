@@ -18,10 +18,14 @@ from __future__ import annotations
 
 import logging
 import os
+import platform as _platform_mod
 import sys
 from dataclasses import dataclass, field
 
 logger = logging.getLogger(__name__)
+
+_OS_LABELS = {"linux": "Linux", "macos": "macOS", "windows": "Windows"}
+_DISPLAY_LABELS = {"x11": "X11", "wayland": "Wayland"}
 
 
 @dataclass(frozen=True)
@@ -100,6 +104,21 @@ def detect() -> PlatformCapabilities:
         has_global_mouse_events=False,
         caveats=["unknown_os"],
     )
+
+
+def runtime_summary(caps: PlatformCapabilities, python_version: str | None = None) -> str:
+    """Human-readable runtime line, e.g. ``"Python 3.12.3 · Linux (X11)"``.
+
+    Meant for the About tab, so users can paste it into bug reports. The
+    display server is only named when it adds information (Linux X11 vs
+    Wayland); unknown OS names are shown as detected.
+    """
+    version = python_version or _platform_mod.python_version()
+    system = _OS_LABELS.get(caps.os_name, caps.os_name)
+    display = _DISPLAY_LABELS.get(caps.display_server)
+    if display:
+        system = f"{system} ({display})"
+    return f"Python {version} · {system}"
 
 
 def log_summary(caps: PlatformCapabilities) -> None:

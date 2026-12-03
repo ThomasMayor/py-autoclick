@@ -55,6 +55,29 @@ def test_locale_key_parity_with_english() -> None:
         assert not extra, f"{code}: extra keys {sorted(extra)}"
 
 
+def test_locale_placeholder_parity_with_english() -> None:
+    """Every translation must use exactly the placeholders of en.json.
+
+    Covers plain ``{name}`` fields and ICU plural arguments (``{n, plural, ...}``),
+    so dropping a whole plural block is caught too.
+    """
+    import re
+
+    from pyautoclick.i18n import LANGUAGES
+
+    placeholder = re.compile(r"\{(\w+)(?:\}|,\s*plural\b)")
+    locale_dir = resources.files("pyautoclick.i18n.locales")
+    en = json.loads(locale_dir.joinpath("en.json").read_text(encoding="utf-8"))
+    en.pop("_meta", None)
+
+    for code in LANGUAGES:
+        data = json.loads(locale_dir.joinpath(f"{code}.json").read_text(encoding="utf-8"))
+        for key, template in en.items():
+            expected = set(placeholder.findall(template))
+            actual = set(placeholder.findall(data[key]))
+            assert actual == expected, f"{code}.{key}: placeholders {actual} != {expected}"
+
+
 def test_translation_basic_lookup() -> None:
     from pyautoclick.i18n import t
 

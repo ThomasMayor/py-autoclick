@@ -20,6 +20,7 @@
   "tab_hotkeys": "Atajos",
   "tab_settings": "Ajustes",
   "tab_test": "Prueba",
+  "tab_about": "Acerca de",
   "hold_enable": "Activar modo mantenido",
   "hold_enable_tip": "Si está desactivado, el botón disparador deja de generar clics.",
   "label_trigger": "Disparador:",
@@ -85,5 +86,10 @@
   "trigger_right": "Botón derecho",
   "action_left": "Clic izquierdo",
   "action_right": "Clic derecho",
-  "action_middle": "Clic central"
+  "action_middle": "Clic central",
+  "about_version": "Versión {x}",
+  "about_description": "Clic mantenido y clic automático con atajos de teclado globales, interfaz multilingüe.",
+  "about_license": "Licencia: GNU GPL v3 o posterior",
+  "about_developed_by": "Desarrollado por {name}",
+  "about_bio": "Desarrollador full-stack suizo con base en Ginebra, especializado en aplicaciones web, arquitectura de software y plataformas SaaS. Apasionado, comparto mis proyectos en código abierto y veo la IA como una palanca para la calidad del software, no como un sustituto de las competencias."
 }

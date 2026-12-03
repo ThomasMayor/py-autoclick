@@ -19,6 +19,7 @@ architecture (UI / services / core / persistence / i18n).
 - **Single instance** — second launch attempt brings the existing window to the foreground via Unix socket IPC instead of spawning a duplicate.
 - **Desktop notifications** — optional `notify-send` integration for start/stop/limit/panic events.
 - **Test panel** — live display of the last mouse event seen, useful for identifying side-button identifiers on a new mouse.
+- **About tab** — app version, license, project link, author contact links, and a Python/OS line to paste into bug reports.
 
 ## Installation
 
