@@ -11,8 +11,8 @@ Covers the contract:
 from __future__ import annotations
 
 import multiprocessing
-import time
 from pathlib import Path
+from typing import TYPE_CHECKING
 
 import pytest
 
@@ -21,6 +21,9 @@ from pyautoclick.core.single_instance import (
     cleanup_socket,
     signal_existing_instance,
 )
+
+if TYPE_CHECKING:
+    from multiprocessing.synchronize import Event
 
 pytestmark = pytest.mark.linux_only
 
@@ -51,8 +54,11 @@ def test_lock_released_when_handle_closed(tmp_config_dir: Path) -> None:
     second.close()
 
 
-def _hold_lock_subprocess(lock_path_str: str, hold_seconds: float) -> None:
-    """Helper for the cross-process test."""
+CHILD_TIMEOUT_S = 10.0
+
+
+def _hold_lock_subprocess(lock_path_str: str, locked: Event, release: Event) -> None:
+    """Child process: take the lock, signal it, hold it until told to release."""
     # Re-patch paths in the child since fixtures don't carry over.
     from unittest.mock import patch
 
@@ -66,26 +72,37 @@ def _hold_lock_subprocess(lock_path_str: str, hold_seconds: float) -> None:
         h = si.acquire_single_instance_lock()
         if h is None:
             raise SystemExit(1)
-        time.sleep(hold_seconds)
+        locked.set()
+        release.wait(CHILD_TIMEOUT_S)
         h.close()
 
 
 def test_lock_blocks_other_process(tmp_config_dir: Path) -> None:
-    """The lock is OS-level; another process must observe it as held."""
+    """The lock is OS-level; another process must observe it as held.
+
+    Synchronized with events, not sleeps: child start-up time depends on the
+    start method (``fork`` ~4 ms, ``forkserver`` — the Linux default since
+    Python 3.14 — and ``spawn`` ~40 ms plus re-imports).
+    """
     lock_path = tmp_config_dir / "app.lock"
+    locked = multiprocessing.Event()
+    release = multiprocessing.Event()
 
     p = multiprocessing.Process(
         target=_hold_lock_subprocess,
-        args=(str(lock_path), 0.5),
+        args=(str(lock_path), locked, release),
     )
     p.start()
-    # Wait briefly for the child to acquire
-    time.sleep(0.1)
     try:
+        assert locked.wait(CHILD_TIMEOUT_S), "child process failed to take the lock"
         handle = acquire_single_instance_lock()
+        if handle is not None:
+            handle.close()
         assert handle is None, "other process holds the lock"
     finally:
-        p.join(timeout=2)
+        release.set()
+        p.join(timeout=CHILD_TIMEOUT_S)
+    assert p.exitcode == 0, f"child process exited with {p.exitcode}"
 
 
 def test_signal_existing_returns_false_when_no_socket(tmp_config_dir: Path) -> None:
