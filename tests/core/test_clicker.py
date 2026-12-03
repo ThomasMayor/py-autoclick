@@ -1,9 +1,11 @@
-"""AutoClicker: setters, locking, lifecycle, callbacks.
+"""AutoClicker: setters, locking, lifecycle, callbacks, and the click loops.
 
-The actual click dispatch is exercised through the mouse Listener event handler
-(``_on_click``); the loops themselves are not run inside tests (they would
-block on Events). Their state transitions are verified via the public
-properties and the holding/auto_running events.
+The mouse trigger is exercised through the Listener event handler
+(``_on_click``). The hold and auto loops are driven deterministically (see
+``TestHoldLoop`` / ``TestAutoLoop``): a recording controller replaces the
+pynput mouse controller, tests wait on its events instead of sleeping, and
+every loop test ends with ``shutdown()`` + thread join so the counters can be
+compared exactly with what the controller saw.
 """
 
 from __future__ import annotations
@@ -12,8 +14,11 @@ import threading
 from unittest.mock import MagicMock
 
 import pytest
+from pynput.mouse import Button
 
 from pyautoclick.core.clicker import AutoClicker
+
+WAIT_TIMEOUT_S = 5.0
 
 
 @pytest.fixture
@@ -330,3 +335,227 @@ class TestShutdown:
         c = AutoClicker()
         c.shutdown()
         c.shutdown()  # must not raise
+
+
+# ----------------------------------------------------------------------
+# Loops, driven deterministically
+# ----------------------------------------------------------------------
+
+
+class RecordingController:
+    """Stand-in for the pynput mouse ``Controller`` (the hardware boundary).
+
+    Records every call in order and sets ``reached`` once ``target`` clicks
+    were emitted: a ``click()`` for hold mode, a ``release()`` for auto mode.
+    """
+
+    def __init__(self, target: int, *, fail_moves: bool = False) -> None:
+        self.events: list[tuple[str, object]] = []
+        self.reached = threading.Event()
+        self._target = target
+        self._clicks = 0
+        self._fail_moves = fail_moves
+        self._lock = threading.Lock()
+
+    @property
+    def position(self) -> tuple[int, int]:
+        return (0, 0)
+
+    @position.setter
+    def position(self, pos: tuple[int, int]) -> None:
+        if self._fail_moves:
+            raise OSError("cursor move refused")
+        self._record("move", pos)
+
+    def click(self, button: object) -> None:
+        self._record("click", button, counts=True)
+
+    def press(self, button: object) -> None:
+        self._record("press", button)
+
+    def release(self, button: object) -> None:
+        self._record("release", button, counts=True)
+
+    def of_kind(self, kind: str) -> list[object]:
+        with self._lock:
+            return [value for k, value in self.events if k == kind]
+
+    def _record(self, kind: str, value: object, *, counts: bool = False) -> None:
+        with self._lock:
+            self.events.append((kind, value))
+            if counts:
+                self._clicks += 1
+                if self._clicks >= self._target:
+                    self.reached.set()
+
+
+def _stop_and_join(clicker: AutoClicker) -> None:
+    """Shut down and wait for both loops, so no iteration is still in flight."""
+    clicker.shutdown()
+    for thread in (clicker._hold_thread, clicker._auto_thread):
+        thread.join(timeout=WAIT_TIMEOUT_S)
+        assert not thread.is_alive(), f"{thread.name} still running after shutdown()"
+
+
+@pytest.fixture
+def fast_clicker():
+    """AutoClicker with a recording controller swapped in by each test, 1 ms timings."""
+    c = AutoClicker()
+    c.set_cps(1000)
+    c.set_auto_press_ms(0)
+    c.set_auto_interval_ms(1)
+    yield c
+    c.shutdown()
+
+
+class TestHoldLoop:
+    def test_clicks_configured_button_while_holding(self, fast_clicker):
+        ctl = RecordingController(target=3)
+        fast_clicker.controller = ctl
+        fast_clicker.set_click_btn(Button.right)
+
+        fast_clicker.holding.set()
+        reached = ctl.reached.wait(WAIT_TIMEOUT_S)
+        _stop_and_join(fast_clicker)
+
+        assert reached, "hold loop never emitted 3 clicks"
+        clicks = ctl.of_kind("click")
+        assert all(b == Button.right for b in clicks), "hold loop must click the action button"
+        assert fast_clicker.click_count == len(clicks), "click_count must match emitted clicks"
+
+    def test_idle_hold_loop_never_clicks(self, fast_clicker):
+        ctl = RecordingController(target=1)
+        fast_clicker.controller = ctl
+
+        _stop_and_join(fast_clicker)
+
+        assert ctl.events == [], "no click may be emitted while the trigger is not held"
+        assert fast_clicker.click_count == 0, "click_count must stay at 0"
+
+
+class TestAutoLoop:
+    def test_presses_then_releases_configured_button(self, fast_clicker):
+        ctl = RecordingController(target=3)
+        fast_clicker.controller = ctl
+        fast_clicker.set_auto_btn(Button.middle)
+
+        fast_clicker.set_auto(True)
+        reached = ctl.reached.wait(WAIT_TIMEOUT_S)
+        _stop_and_join(fast_clicker)
+
+        assert reached, "auto loop never completed 3 clicks"
+        kinds = [k for k, _ in ctl.events]
+        assert kinds == ["press", "release"] * (len(kinds) // 2), "each click is press then release"
+        assert all(b == Button.middle for _, b in ctl.events), "auto loop must use the auto button"
+        releases = len(ctl.of_kind("release"))
+        assert fast_clicker.click_count == releases, "click_count must match completed clicks"
+        assert fast_clicker.auto_session_count == releases, "session count must match clicks"
+
+    def test_stops_at_limit_and_reports_reason(self):
+        stopped = threading.Event()
+        reasons: list[str] = []
+
+        def on_stopped(reason: str) -> None:
+            reasons.append(reason)
+            stopped.set()
+
+        c = AutoClicker(on_auto_stopped=on_stopped)
+        ctl = RecordingController(target=3)
+        c.controller = ctl
+        c.set_auto_press_ms(0)
+        c.set_auto_interval_ms(1)
+        c.set_auto_click_limit(3)
+
+        c.set_auto(True)
+        fired = stopped.wait(WAIT_TIMEOUT_S)
+        _stop_and_join(c)
+
+        assert fired, "on_auto_stopped was never called at the limit"
+        assert reasons == ["limit"], "limit stop must report reason='limit'"
+        assert len(ctl.of_kind("release")) == 3, "exactly `limit` clicks must be emitted"
+        assert c.auto_session_count == 3, "session count must equal the limit"
+
+    def test_limit_clears_running_flag(self):
+        stopped = threading.Event()
+        running_at_stop: list[bool] = []
+        holder: dict[str, AutoClicker] = {}
+
+        def on_stopped(reason: str) -> None:
+            running_at_stop.append(holder["c"].auto_running.is_set())
+            stopped.set()
+
+        c = AutoClicker(on_auto_stopped=on_stopped)
+        holder["c"] = c
+        c.controller = RecordingController(target=1)
+        c.set_auto_press_ms(0)
+        c.set_auto_click_limit(1)
+
+        c.set_auto(True)
+        fired = stopped.wait(WAIT_TIMEOUT_S)
+        _stop_and_join(c)
+
+        assert fired, "on_auto_stopped was never called at the limit"
+        assert running_at_stop == [False], "auto mode must be off when the limit callback runs"
+
+    def test_cycles_through_positions_before_each_click(self, fast_clicker):
+        ctl = RecordingController(target=3)
+        fast_clicker.controller = ctl
+        fast_clicker.set_positions([(10, 20), (30, 40)])
+        fast_clicker.set_use_positions(True)
+
+        fast_clicker.set_auto(True)
+        reached = ctl.reached.wait(WAIT_TIMEOUT_S)
+        _stop_and_join(fast_clicker)
+
+        assert reached, "auto loop never completed 3 clicks"
+        assert ctl.of_kind("move")[:3] == [(10, 20), (30, 40), (10, 20)], "positions must rotate"
+        kinds = [k for k, _ in ctl.events]
+        assert kinds[:3] == ["move", "press", "release"], "cursor moves before each click"
+
+    def test_ignores_positions_when_list_is_empty(self, fast_clicker):
+        ctl = RecordingController(target=2)
+        fast_clicker.controller = ctl
+        fast_clicker.set_use_positions(True)
+
+        fast_clicker.set_auto(True)
+        reached = ctl.reached.wait(WAIT_TIMEOUT_S)
+        _stop_and_join(fast_clicker)
+
+        assert reached, "auto loop never completed 2 clicks"
+        assert ctl.of_kind("move") == [], "no cursor move without positions"
+
+    def test_failed_cursor_move_still_clicks(self, fast_clicker, caplog):
+        ctl = RecordingController(target=2, fail_moves=True)
+        fast_clicker.controller = ctl
+        fast_clicker.set_positions([(10, 20)])
+        fast_clicker.set_use_positions(True)
+
+        with caplog.at_level("ERROR", logger="pyautoclick.core.clicker"):
+            fast_clicker.set_auto(True)
+            reached = ctl.reached.wait(WAIT_TIMEOUT_S)
+            _stop_and_join(fast_clicker)
+
+        assert reached, "a refused cursor move must not stop the clicks"
+        assert any("failed to move cursor" in r.message for r in caplog.records), (
+            "the refused move must be logged"
+        )
+
+
+class TestLoopShutdown:
+    def test_idle_loops_exit_on_shutdown(self):
+        c = AutoClicker()
+
+        _stop_and_join(c)
+
+        assert c._stop_event.is_set(), "stop event must be set"
+
+    def test_running_loops_exit_on_shutdown(self, fast_clicker):
+        ctl = RecordingController(target=2)
+        fast_clicker.controller = ctl
+        fast_clicker.holding.set()
+        fast_clicker.set_auto(True)
+
+        reached = ctl.reached.wait(WAIT_TIMEOUT_S)
+        _stop_and_join(fast_clicker)
+
+        assert reached, "loops never started clicking"

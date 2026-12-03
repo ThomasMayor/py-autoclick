@@ -748,6 +748,9 @@ Run **all of these** locally before any push:
 - [ ] **`DISPLAY= python3 -m pytest tests/ -q`** → all green (headless mode)
 - [ ] **`python3 -m pytest tests/ -q`** → all green (display mode — catches
   fake/real divergence, see §1.1)
+- [ ] **`DISPLAY= python3 -m pytest tests/ -q -m "not linux_only"`** → green
+  and coverage comfortably above 80 % (what the macOS / Windows CI jobs
+  run — see Pitfall #14)
 - [ ] `find pyautoclick -name '*.py' -exec python3 -m py_compile {} +` → no SyntaxError
 - [ ] `CHANGELOG.md` updated under `## [Unreleased]` if user-visible change
 - [ ] If a new translation key was added, all 11 locales contain it
@@ -955,6 +958,34 @@ the local DISPLAY state.
    documenting EXACTLY which observable behaviors of the real library it
    does and does not emulate. The fake in `tests/conftest.py` now lists
    its limitations explicitly.
+
+### Pitfall #14 — Coverage earned by accident from background threads
+
+**Symptom**: all tests pass everywhere, yet the macOS CI jobs fail the
+80 % coverage gate (77.7–79.8 %) while Linux and Windows pass. The total
+varies between Python versions on the same commit.
+
+**Cause**: `AutoClicker` starts its hold/auto loop threads in `__init__`.
+No test exercised the loops on purpose, but tests that merely set
+`holding` / `auto_running` let a loop iteration run *sometimes* before
+`shutdown()`. Those lines counted as covered only when the scheduler
+happened to run the thread. macOS skips the `linux_only` tests, so its
+margin above the gate was below 1 point and the lottery decided the build.
+
+**Fix**: deterministic loop tests in `tests/core/test_clicker.py`: a
+recording controller replaces the pynput controller, tests wait on a
+`threading.Event` (never `time.sleep`), and every test ends with
+`shutdown()` + thread join before comparing counters.
+
+**Prevention**:
+
+1. Code running on a background thread gets its own deterministic test;
+   coverage reached "through" another test does not count.
+2. Before pushing, also run the suite as macOS/Windows CI does
+   (`-m "not linux_only"`, see §5) and look at the margin above 80 %.
+3. To check who covers a line: `--cov-context=test`, then
+   `coverage json --show-contexts`. A line covered by an unrelated test
+   or by another test's `setup` phase is a race, not coverage.
 
 ---
 
