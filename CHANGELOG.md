@@ -7,6 +7,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Changed
+- **Dev dependencies bumped to their current majors:** `pytest` 9,
+  `pytest-cov` 7, `mypy` 2, `ruff` 0.17. `ruff` is now capped at the
+  minor (`<0.18`) because every 0.x minor of ruff may ship breaking
+  lint/format changes, which would otherwise red the CI unannounced.
+  No code change was needed: the suite, coverage, lint and type check
+  are identical under the new versions.
+
 ## [0.3.5] — 2026-05-03
 
 ### Fixed
