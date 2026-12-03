@@ -14,6 +14,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   lint/format changes, which would otherwise red the CI unannounced.
   No code change was needed: the suite, coverage, lint and type check
   are identical under the new versions.
+- **GitHub Actions moved to their Node 24 majors.** GitHub runners no
+  longer provide Node 20 (final notice 2026-09-23), and `release.yml`
+  still used three Node 20 actions: `upload-artifact` v4 → v7,
+  `download-artifact` v4 → v8, `action-gh-release` v2 → v3. `checkout`
+  (v5 → v7) and `setup-python` (v6 → v7) are aligned across `ci.yml`,
+  `publish.yml` and `release.yml`. None of the breaking changes in these
+  majors touches the inputs we use; `release.yml` will first run on the
+  next `v*.*.*` tag.
 
 ## [0.3.5] — 2026-05-03
 
