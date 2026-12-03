@@ -14,7 +14,7 @@ architecture (UI / services / core / persistence / i18n).
 - **Auto mode** — free-running clicker with configurable interval, click duration, jitter, optional click count limit, and optional position cycling.
 - **Multi-position cycling** — record a list of (x, y) screen positions and have auto mode rotate through them.
 - **Global hotkeys** — three configurable shortcuts (toggle auto, momentary auto, emergency stop) that work without window focus. Capture combinations interactively.
-- **Internationalization** — UI in English and French, system language auto-detected on first launch, switchable at runtime.
+- **Internationalization** — UI in 11 languages (English, French, Spanish, Portuguese, German, Italian, Russian, Chinese, Japanese, Arabic, Hebrew) with a mirrored right-to-left layout for Arabic and Hebrew; system language auto-detected on first launch, switchable at runtime.
 - **Themes** — dark and light variants via [sv-ttk](https://github.com/rdbende/Sun-Valley-ttk-theme), togglable from the status bar.
 - **Single instance** — second launch attempt brings the existing window to the foreground via Unix socket IPC instead of spawning a duplicate.
 - **Desktop notifications** — optional `notify-send` integration for start/stop/limit/panic events.

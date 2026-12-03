@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.4.0] — 2026-12-04
+
 ### Added
 - **About tab** (last tab): app version, license, project link, author
   name, short bio and links (email, GitHub, LinkedIn), plus a
