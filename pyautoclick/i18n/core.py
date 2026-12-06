@@ -6,8 +6,8 @@ and a minimal ICU subset for plurals::
 
     "label_clicks": "{n, plural, one {Click: {n_fmt}} other {Clicks: {n_fmt}}}"
 
-Numbers passed as ``n=...`` are formatted via the system locale (with thousands
-separators) and re-injected as ``{n_fmt}`` if referenced in the template.
+Integers passed as ``n=...`` are also exposed as ``{n_fmt}`` (plain digits) so
+templates can reference the number inside plural forms.
 
 Lookup cascade: requested language -> ``en`` -> raw key (with a single warning
 log per missing key).
@@ -20,6 +20,7 @@ import locale as _locale_mod
 import logging
 import os
 import re
+import sys
 from importlib import resources
 from typing import Any
 
@@ -126,15 +127,16 @@ def detect_system_language() -> str:
     if not loc:
         loc = os.environ.get("LANG", "") or os.environ.get("LC_ALL", "")
     code = loc.split("_")[0].lower() if loc else ""
-    return code if code in LANGUAGES else _FALLBACK_LANG
+    if code not in LANGUAGES:
+        return _FALLBACK_LANG
+    from pyautoclick.i18n.direction import is_rtl
 
-
-def _format_number(n: int) -> str:
-    """Format an integer using the active locale (thousands separator)."""
-    try:
-        return _locale_mod.format_string("%d", n, grouping=True)
-    except (TypeError, ValueError, _locale_mod.Error):
-        return str(n)
+    if is_rtl(code) and sys.platform not in ("win32", "darwin"):
+        # Tk on X11 has no bidi or Arabic shaping: RTL text would render
+        # unreadable. The language stays selectable by hand.
+        logger.info("system language %r is RTL; defaulting to %r on X11", code, _FALLBACK_LANG)
+        return _FALLBACK_LANG
+    return code
 
 
 def _resolve_plural(template: str, kwargs: dict[str, Any]) -> str:
@@ -188,9 +190,8 @@ def _lookup(key: str, lang: str) -> str:
 def t(key: str, lang: str, **kwargs: Any) -> str:
     """Translate ``key`` to ``lang`` with cascade EN -> raw key.
 
-    Numeric kwargs are auto-formatted with locale thousands separator and
-    exposed as ``{<name>_fmt}`` placeholders. Plural blocks dispatch on the
-    raw integer value.
+    Integer kwargs are also exposed as ``{<name>_fmt}`` placeholders. Plural
+    blocks dispatch on the raw integer value.
     """
     template = _lookup(key, lang)
 
@@ -198,7 +199,7 @@ def t(key: str, lang: str, **kwargs: Any) -> str:
     expanded = dict(kwargs)
     for k, v in kwargs.items():
         if isinstance(v, int) and not isinstance(v, bool):
-            expanded.setdefault(f"{k}_fmt", _format_number(v))
+            expanded.setdefault(f"{k}_fmt", str(v))
 
     # Resolve plural blocks first (they may contain other placeholders)
     template = _resolve_plural(template, expanded)

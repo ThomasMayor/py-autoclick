@@ -3,15 +3,23 @@
 Owns: Tk root, AutoClicker, HotkeyManager, Settings, language. Composes
 the UI from StatusBar + Notebook + tabs. Provides AppContext to all
 children for two-way wiring (callbacks + shared state).
+
+State ownership: the engine owns runtime state (auto running, holding),
+``Settings`` owns configuration, and widgets only mirror them (``_tick``).
+Auto mode is started and stopped only through :meth:`App.request_auto`.
 """
 
 from __future__ import annotations
 
+import gc
 import logging
+import time
 import tkinter as tk
+from dataclasses import dataclass
 from tkinter import ttk
+from types import TracebackType
 
-from pyautoclick.core.buttons import ACTION_BUTTONS, TRIGGER_BUTTONS
+from pyautoclick.core.buttons import ACTION_BUTTONS, TRIGGER_BUTTONS, effective_trigger
 from pyautoclick.core.clicker import AutoClicker
 from pyautoclick.core.hotkeys import HotkeyManager
 from pyautoclick.core.platform_capabilities import PlatformCapabilities, detect
@@ -20,9 +28,12 @@ from pyautoclick.i18n import LANGUAGES, detect_system_language, t
 from pyautoclick.persistence.settings import Settings
 from pyautoclick.services.notifications import notify
 from pyautoclick.ui.constants import (
+    ARMED_START_FALLBACK_MS,
     NOTEBOOK_PADX,
     NOTEBOOK_PADY_TOP,
     TICK_INTERVAL_MS,
+    TITLE_ACTIVE_FORMAT,
+    TRANSIENT_STATUS_MS,
     WINDOW_GEOMETRY,
     WINDOW_MIN_SIZE,
 )
@@ -34,6 +45,7 @@ from pyautoclick.ui.context import (
 )
 from pyautoclick.ui.status_bar import StatusBar
 from pyautoclick.ui.tabs import ALL_TABS
+from pyautoclick.ui.tabs.auto import AutoTab
 from pyautoclick.ui.tabs.base import BaseTab
 from pyautoclick.ui.tabs.hotkeys import HotkeysTab
 from pyautoclick.ui.tabs.positions import PositionsTab
@@ -48,14 +60,18 @@ class App:
         self.root = root
         self.capabilities = capabilities or detect()
         self.settings = Settings.load()
+        self._save_failing = False
 
         # Detect language at first launch
         if not self.settings.language or self.settings.language not in LANGUAGES:
             self.settings.language = detect_system_language()
         self.lang = self.settings.language
 
-        # Persist cleaned settings + detected language
-        self.settings.save()
+        self._fix_trigger_collision()
+
+        # Persist cleaned settings + detected language. Not fatal: the app
+        # works from memory and each later change retries the save.
+        self._commit()
 
         apply_theme(self.settings.theme)
 
@@ -69,15 +85,36 @@ class App:
         self.notebook: ttk.Notebook | None = None
         self.status_bar: StatusBar | None = None
         self.tabs: dict[str, BaseTab] = {}
+        # Auto mode requested while the pointer is over this window: started by
+        # _tick once it leaves, so the first click cannot land on our own controls.
+        self._armed: _ArmedStart | None = None
+        self._auto_error = False
+        self._title = ""
+        self._last_callback_error = ""
+        self._transient_status: tuple[str, float] | None = None  # (text, expiry monotonic)
 
         root.geometry(WINDOW_GEOMETRY)
         root.minsize(*WINDOW_MIN_SIZE)
+        root.report_callback_exception = self._report_callback_exception
 
         self._build_ui()
         self._refresh_hotkeys()
 
         root.protocol("WM_DELETE_WINDOW", self._on_close)
+        # In-window fallback when global hotkeys are unavailable (Wayland, no permission).
+        root.bind("<Escape>", lambda _e: self._panic())
         self._tick()
+
+    def _fix_trigger_collision(self) -> None:
+        """On a backend without the stored trigger (macOS has no side buttons),
+        the substitute can equal the auto action; the auto action yields."""
+        s = self.settings
+        if effective_trigger(s.trigger, s.action, s.auto_action) == s.auto_action:
+            logger.warning(
+                "trigger substitute equals auto action %r; auto action reset to 'left'",
+                s.auto_action,
+            )
+            s.auto_action = "left"
 
     # -------- Settings -> clicker push --------
 
@@ -85,7 +122,7 @@ class App:
         s = self.settings
         c = self.clicker
         c.set_hold_enabled(s.hold_enabled)
-        c.set_trigger(TRIGGER_BUTTONS[s.trigger])
+        c.set_trigger(TRIGGER_BUTTONS[effective_trigger(s.trigger, s.action, s.auto_action)])
         c.set_click_btn(ACTION_BUTTONS[s.action])
         c.set_cps(s.cps)
         c.set_hold_jitter_ms(s.hold_jitter_ms)
@@ -109,7 +146,7 @@ class App:
             state=StateContext(
                 settings=self.settings,
                 clicker=self.clicker,
-                commit=self.settings.save,
+                commit=self._commit,
             ),
             services=ServicesContext(
                 t=self._t,
@@ -121,11 +158,30 @@ class App:
                 toggle_theme=self._toggle_theme,
                 change_language=self._change_language,
                 refresh_hotkeys=self._refresh_hotkeys,
+                request_auto=self.request_auto,
+                targets_changed=self._auto_targets_changed,
                 capabilities=self.capabilities,
             ),
         )
 
+    def _commit(self) -> None:
+        """Persist settings; never raises (read-only or full config dir).
+
+        The change stays applied in memory. A failure is logged once until a
+        save succeeds again: a dragged slider would otherwise log per pixel.
+        """
+        try:
+            self.settings.save()
+        except (OSError, ValueError):
+            if not self._save_failing:
+                logger.exception("could not save settings; changes are kept in memory only")
+            self._save_failing = True
+        else:
+            self._save_failing = False
+
     def _set_status(self, text: str) -> None:
+        """Show a transient message; the tick shows it while nothing is active."""
+        self._transient_status = (text, time.monotonic() + TRANSIENT_STATUS_MS / 1000)
         if self.status_bar:
             self.status_bar.set_status(text)
 
@@ -136,7 +192,7 @@ class App:
     # -------- UI build / rebuild --------
 
     def _build_ui(self) -> None:
-        self.root.title(self._t("app_title"))
+        self._set_title(self._t("app_title"))
         ctx = self._make_context()
 
         self.status_bar = StatusBar(self.root, ctx)
@@ -166,13 +222,16 @@ class App:
         except tk.TclError:
             pass
         self._refresh_hotkeys()
+        # The old tabs' Tk variables are now cyclic garbage. Collect them here:
+        # finalized on an engine thread, Variable.__del__ would wait for this
+        # (Tk) thread, possibly while that thread holds the engine lock.
+        gc.collect()
 
     # -------- Theme --------
 
     def _toggle_theme(self) -> None:
         new = "light" if self.settings.theme == "dark" else "dark"
         self.settings.theme = new
-        self.settings.save()
         apply_theme(new)
         # Re-align non-ttk widgets (Listbox in PositionsTab)
         positions_tab = self.tabs.get("PositionsTab")
@@ -180,6 +239,7 @@ class App:
             theme_listbox(positions_tab.pos_listbox, new)
         if self.status_bar:
             self.status_bar.update_theme_icon()
+        self._commit()
 
     # -------- Language --------
 
@@ -188,8 +248,8 @@ class App:
             return
         self.lang = lang
         self.settings.language = lang
-        self.settings.save()
         self._rebuild_ui()
+        self._commit()
 
     # -------- Hotkeys --------
 
@@ -210,46 +270,117 @@ class App:
         hk_tab = self.tabs.get("HotkeysTab")
         if isinstance(hk_tab, HotkeysTab):
             hk_tab.set_error(self._t("invalid_combos", x=", ".join(invalid)) if invalid else "")
-        # Update status bar
-        active = [c for c in (s.hotkey_auto_toggle, s.hotkey_auto_momentary, s.hotkey_panic) if c]
+        # The status bar lists only the shortcuts that will actually fire
+        combos = (s.hotkey_auto_toggle, s.hotkey_auto_momentary, s.hotkey_panic)
+        active = [c for c in combos if c and c.strip() not in invalid]
         if self.status_bar:
             self.status_bar.set_hotkeys(active)
 
-    def _hk_toggle_auto(self):
-        self.root.after(0, self._toggle_auto_from_hotkey)
+    # -------- Auto mode: single entry point --------
 
-    def _toggle_auto_from_hotkey(self):
-        auto_tab = self.tabs.get("AutoTab")
-        new_state = not auto_tab.auto_var.get() if auto_tab else True
-        if auto_tab:
-            auto_tab.auto_var.set(new_state)
-        self.clicker.set_auto(new_state)
-        self._maybe_notify(
-            self._t("app_title"),
-            self._t("notif_auto_started") if new_state else self._t("notif_auto_stopped"),
+    def request_auto(self, on: bool, *, notify: bool = True) -> None:
+        """Start or stop auto mode from any UI control or hotkey (main thread)."""
+        if not on:
+            self._armed = None
+            self.clicker.set_auto(False)
+            self._mirror_auto_state()
+            return
+        if self.clicker.auto_running.is_set():
+            return
+        self._auto_error = False
+        generation = self.clicker.auto_generation
+        if self._pointer_over_window() and not self._clicks_go_to_positions():
+            self._armed = _ArmedStart(generation, notify, time.monotonic())
+        else:
+            self._start_auto(generation, notify=notify)
+        self._mirror_auto_state()
+
+    def _start_auto(self, generation: int, *, notify: bool) -> None:
+        self._armed = None
+        # A stop or panic since the request (even from a listener thread) wins.
+        self.clicker.set_auto(True, expected_generation=generation)
+        if notify and self.clicker.auto_running.is_set():
+            self._maybe_notify(self._t("app_title"), self._t("notif_auto_started"))
+
+    def _auto_targets_changed(self) -> None:
+        """Positions turned off or emptied while running: clicks would now go
+        where the pointer is, i.e. on our own window. Restart through the
+        armed logic so they wait until the pointer leaves."""
+        if self.clicker.auto_running.is_set() and not self._clicks_go_to_positions():
+            self.request_auto(False)
+            self.request_auto(True, notify=False)
+
+    def _armed_start_due(self) -> bool:
+        armed = self._armed
+        if armed is None:
+            return False
+        if not self._pointer_over_window():
+            return True
+        # XWayland stops tracking the pointer once it is over a native Wayland
+        # window, so "still over our window" may never change there.
+        waited_ms = (time.monotonic() - armed.since) * 1000
+        return (
+            self.capabilities.display_server == "wayland" and waited_ms >= ARMED_START_FALLBACK_MS
         )
 
-    def _hk_momentary_press(self):
-        self.root.after(0, lambda: self._set_auto_via_ui(True))
+    def _pointer_over_window(self) -> bool:
+        x, y = self.root.winfo_pointerxy()
+        # The raw Tcl call: tkinter's winfo_containing raises on combobox popdowns.
+        return bool(self.root.tk.call("winfo", "containing", x, y))
 
-    def _hk_momentary_release(self):
-        self.root.after(0, lambda: self._set_auto_via_ui(False))
+    def _clicks_go_to_positions(self) -> bool:
+        return self.settings.auto_use_positions and bool(self.clicker.positions)
 
-    def _set_auto_via_ui(self, on: bool):
+    def _mirror_auto_state(self) -> None:
         auto_tab = self.tabs.get("AutoTab")
-        if auto_tab:
-            auto_tab.auto_var.set(on)
-        self.clicker.set_auto(on)
+        if isinstance(auto_tab, AutoTab):
+            shown = self.clicker.auto_running.is_set() or self._armed is not None
+            if auto_tab.auto_var.get() != shown:
+                auto_tab.auto_var.set(shown)
 
-    def _hk_panic(self):
-        self.root.after(0, self._panic_from_hotkey)
+    # -------- Hotkeys (called on the keyboard listener thread) --------
 
-    def _panic_from_hotkey(self):
+    def _hk_toggle_auto(self) -> None:
+        self.root.after(0, self._toggle_auto_from_hotkey)
+
+    def _toggle_auto_from_hotkey(self) -> None:
+        if self.clicker.auto_running.is_set():
+            self.request_auto(False)
+            self._maybe_notify(self._t("app_title"), self._t("notif_auto_stopped"))
+        elif self._armed is not None:
+            self.request_auto(False)
+        else:
+            self.request_auto(True)
+
+    def _hk_momentary_press(self) -> None:
+        self.root.after(0, lambda: self.request_auto(True, notify=False))
+
+    def _hk_momentary_release(self) -> None:
+        self.root.after(0, lambda: self.request_auto(False))
+
+    def _hk_panic(self) -> None:
+        # Stop the engine right here, without waiting for a busy Tk main loop.
+        # panic_stop() also invalidates any armed start (generation check).
+        was_active = self._is_active()
+        self._armed = None
         self.clicker.panic_stop()
-        auto_tab = self.tabs.get("AutoTab")
-        if auto_tab:
-            auto_tab.auto_var.set(False)
-        self._maybe_notify(self._t("app_title"), self._t("notif_panic"))
+        self.root.after(0, lambda: self._panic(was_active=was_active))
+
+    def _is_active(self) -> bool:
+        return (
+            self._armed is not None
+            or self.clicker.auto_running.is_set()
+            or self.clicker.holding.is_set()
+        )
+
+    def _panic(self, *, was_active: bool | None = None) -> None:
+        if was_active is None:
+            was_active = self._is_active()
+        self._armed = None
+        self.clicker.panic_stop()
+        self._mirror_auto_state()
+        if was_active:
+            self._maybe_notify(self._t("app_title"), self._t("notif_panic"))
 
     # -------- Engine -> UI callbacks --------
 
@@ -261,37 +392,62 @@ class App:
         if isinstance(test_tab, TestTab):
             test_tab.update_event(x, y, button, pressed)
 
-    def _on_auto_stopped(self, reason: str):
-        def update():
-            auto_tab = self.tabs.get("AutoTab")
-            if auto_tab:
-                auto_tab.auto_var.set(False)
+    def _on_auto_stopped(self, reason: str) -> None:
+        def update() -> None:
+            self._mirror_auto_state()
             if reason == "limit":
                 self._maybe_notify(
                     self._t("app_title"), self._t("notif_limit", n=self.settings.auto_click_limit)
                 )
+            elif reason == "error":
+                self._auto_error = True
+                self._maybe_notify(self._t("app_title"), self._t("status_auto_error"))
 
         self.root.after(0, update)
 
     # -------- Tick --------
 
-    def _tick(self):
+    def _tick(self) -> None:
+        try:
+            self._refresh_state()
+        finally:
+            self.root.after(TICK_INTERVAL_MS, self._tick)
+
+    def _refresh_state(self) -> None:
+        armed = self._armed
+        if armed is not None and self._armed_start_due():
+            self._start_auto(armed.generation, notify=armed.notify)
+        self._mirror_auto_state()
         if not self.status_bar:
-            self.root.after(100, self._tick)
             return
+        active = True
         if self.clicker.auto_running.is_set():
             extra = ""
             limit = self.clicker.auto_click_limit
             if limit > 0:
                 extra = f" ({self.clicker.auto_session_count}/{limit})"
-            self.status_bar.set_status(self._t("status_auto") + extra)
+            status = self._t("status_auto") + extra
+        elif self._armed is not None:
+            status = self._t("status_auto_armed")
         elif self.clicker.holding.is_set():
-            self.status_bar.set_status(self._t("status_clicking"))
-        elif not self.clicker.hold_enabled.is_set():
-            self.status_bar.set_status(self._t("status_hold_disabled"))
+            status = self._t("status_clicking")
         else:
-            self.status_bar.set_status(self._t("status_waiting"))
+            active = False
+            transient = self._transient_status
+            if transient is not None and time.monotonic() < transient[1]:
+                status = transient[0]
+            elif self._auto_error:
+                status = self._t("status_auto_error")
+            elif not self.clicker.hold_enabled.is_set():
+                status = self._t("status_hold_disabled")
+            else:
+                status = self._t("status_waiting")
+        self.status_bar.set_status(status)
         self.status_bar.set_count(self.clicker.click_count)
+        app_title = self._t("app_title")
+        self._set_title(
+            TITLE_ACTIVE_FORMAT.format(status=status, app=app_title) if active else app_title
+        )
 
         # Cursor in test tab
         try:
@@ -303,13 +459,44 @@ class App:
             if isinstance(test_tab, TestTab):
                 test_tab.update_cursor(int(x), int(y))
 
-        self.root.after(TICK_INTERVAL_MS, self._tick)
+    def _set_title(self, title: str) -> None:
+        # The title is the activity indicator visible in the taskbar/window list.
+        if title != self._title:
+            self._title = title
+            self.root.title(title)
+
+    def _report_callback_exception(
+        self, exc_type: type[BaseException], exc: BaseException, tb: TracebackType | None
+    ) -> None:
+        # _tick reschedules itself even when it fails: log a repeating error once.
+        key = f"{exc_type.__name__}: {exc}"
+        if key == self._last_callback_error:
+            return
+        self._last_callback_error = key
+        logger.error("unhandled exception in a Tk callback", exc_info=(exc_type, exc, tb))
 
     # -------- Shutdown --------
 
-    def _on_close(self):
+    def _on_close(self) -> None:
         logger.info("shutdown requested, closing app")
-        self.hotkey_manager.stop()
-        self.clicker.shutdown()
-        cleanup_socket()
-        self.root.destroy()
+        # Each step runs even if an earlier one raised: the clicker shutdown is
+        # what releases a held mouse button.
+        try:
+            self.hotkey_manager.stop()
+        finally:
+            try:
+                self.clicker.shutdown()
+            finally:
+                try:
+                    cleanup_socket()
+                finally:
+                    self.root.destroy()
+
+
+@dataclass(frozen=True)
+class _ArmedStart:
+    """A requested auto start waiting for the pointer to leave the window."""
+
+    generation: int  # engine generation at request time; a later stop cancels
+    notify: bool
+    since: float  # time.monotonic()

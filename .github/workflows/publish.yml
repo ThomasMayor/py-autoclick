@@ -1,56 +1,328 @@
-name: Publish to PyPI
+name: Release
 
-# Triggers a publish whenever a tag matching v*.*.* is pushed
-# (e.g. ``git tag v0.3.0 && git push --tags``).
+# One workflow per v*.*.* tag, in this order:
+#   1. ci + verify   : the full CI suite on the tagged commit, and the tag
+#                      must match the version in pyproject.toml, __init__.py
+#                      and the spec, have a CHANGELOG section and be on main;
+#   2. build-*       : wheel/sdist and the three standalone binaries, each
+#                      binary launched once on its own OS;
+#   3. publish-*     : PyPI, then the GitHub Release, from those same files.
+# Nothing is published unless every earlier job passed.
 #
-# Setup once on the GitHub repo:
-# 1. Create a PyPI account at https://pypi.org
-# 2. Go to https://pypi.org/manage/account/publishing/ and add a
-#    *Trusted Publisher* for this repo:
-#       PyPI project name : pyautoclick
-#       Owner             : <your-github-username>
-#       Repository        : py-autoclick
-#       Workflow filename : publish.yml
-#       Environment       : pypi
-# 3. In the GitHub repo: Settings -> Environments -> New environment named
-#    "pypi" (no secrets needed thanks to OIDC trusted publishing).
+# Started by hand (Actions tab or `gh workflow run publish.yml --ref main`)
+# it runs steps 1-2 only, to test the builds before tagging.
+#
+# The file keeps the name publish.yml: PyPI trusted publishing is bound to
+# it. PyPI side (once): https://pypi.org/manage/account/publishing/ with
+#   project pyautoclick, repository py-autoclick, workflow publish.yml,
+#   environment pypi.
 
 on:
   push:
     tags:
       - "v*.*.*"
+  workflow_dispatch:
+
+permissions:
+  contents: read
 
 jobs:
-  build-and-publish:
-    name: Build and publish to PyPI
+  ci:
+    uses: ./.github/workflows/ci.yml
+
+  verify:
+    name: Verify version, tag and CHANGELOG
     runs-on: ubuntu-latest
-    environment:
-      name: pypi
-      url: https://pypi.org/p/pyautoclick
-    permissions:
-      id-token: write   # Required for PyPI OIDC trusted publishing
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/setup-python@v7
+        with:
+          python-version: "3.14"
+      - name: Versions agree
+        id: version
+        shell: bash
+        run: |
+          version=$(python -c "import tomllib; print(tomllib.load(open('pyproject.toml', 'rb'))['project']['version'])")
+          init=$(python -c "import pyautoclick; print(pyautoclick.__version__)")
+          spec=$(sed -n 's/.*"CFBundleShortVersionString": *"\([^"]*\)".*/\1/p' pyautoclick.spec)
+          echo "pyproject=$version __init__=$init spec=$spec"
+          if [ "$version" != "$init" ] || [ "$version" != "$spec" ]; then
+            echo "version mismatch"; exit 1
+          fi
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+      - name: Tag matches the version, has a CHANGELOG section, is on main
+        if: startsWith(github.ref, 'refs/tags/v')
+        shell: bash
+        run: |
+          version="${{ steps.version.outputs.version }}"
+          [ "${GITHUB_REF_NAME#v}" = "$version" ] || { echo "tag $GITHUB_REF_NAME != version $version"; exit 1; }
+          grep -q "^## \[$version\] — [0-9]\{4\}-[0-9]\{2\}-[0-9]\{2\}" CHANGELOG.md \
+            || { echo "CHANGELOG.md has no dated '## [$version]' section"; exit 1; }
+          git merge-base --is-ancestor "$GITHUB_SHA" origin/main \
+            || { echo "tagged commit is not on main"; exit 1; }
+
+  # ---------------------------------------------------------------------
+  # Standalone binaries via PyInstaller
+  # ---------------------------------------------------------------------
+  build-binary:
+    name: Build ${{ matrix.os }} binary
+    needs: [ci, verify]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          # Not ubuntu-latest: the binary needs the glibc of the build host,
+          # so build on the oldest supported LTS (glibc 2.35).
+          - os: ubuntu-22.04
+            asset_name: pyautoclick-linux-x86_64
+          - os: windows-latest
+            asset_name: pyautoclick-windows-x86_64.exe
+          - os: macos-latest
+            asset_name: pyautoclick-macos-arm64.zip   # zipped .app bundle
 
     steps:
-      - name: Check out source
-        uses: actions/checkout@v7
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
 
-      - name: Set up Python
-        uses: actions/setup-python@v7
+      # Python 3.14, not an older branch: once a branch is security-only,
+      # python.org ships no Windows/macOS installers, so those binaries
+      # would bundle a runtime missing its later security fixes.
+      - uses: actions/setup-python@v7
         with:
           python-version: "3.14"
 
-      - name: Install build tooling
+      - name: Install package + PyInstaller
         run: |
           python -m pip install --upgrade pip
-          python -m pip install build
+          python -m pip install -e .
+          # Pillow: required by PyInstaller to convert our PNG icon to
+          # native formats (.ico on Windows, .icns on macOS .app bundles).
+          python -m pip install "pyinstaller>=6.22,<7" "pillow>=13,<14"
 
-      - name: Build wheel + sdist
-        run: python -m build
+      - name: Build host glibc must not exceed 2.35 (Ubuntu 22.04, Debian 12)
+        if: runner.os == 'Linux'
+        run: |
+          glibc=$(ldd --version | head -1 | grep -o '[0-9]\+\.[0-9]\+$')
+          echo "build host glibc $glibc"
+          [ "$(printf '%s\n2.35\n' "$glibc" | sort -V | tail -1)" = "2.35" ]
 
+      - name: Install xvfb (Linux only — pynput needs DISPLAY at import for the build)
+        if: runner.os == 'Linux'
+        run: sudo apt-get update && sudo apt-get install -y xvfb
+
+      - name: Build with PyInstaller (Linux)
+        if: runner.os == 'Linux'
+        run: xvfb-run --auto-servernum pyinstaller pyautoclick.spec --clean --noconfirm
+
+      - name: Build with PyInstaller (Windows / macOS)
+        if: runner.os != 'Linux'
+        run: pyinstaller pyautoclick.spec --clean --noconfirm
+
+      # Each binary must reach "UI ready" in its log and still run 5 s later
+      # (ticks executed), with no uncaught exception and no Tk callback error.
+      # A private config dir keeps the runner user's files untouched.
+      - name: Launch smoke test (Linux)
+        if: runner.os == 'Linux'
+        shell: bash
+        run: |
+          export XDG_CONFIG_HOME="$RUNNER_TEMP/cfg"
+          log="$XDG_CONFIG_HOME/autoclicker/pyautoclick.log"
+          set +e
+          timeout 20 xvfb-run --auto-servernum dist/pyautoclick
+          code=$?
+          set -e
+          cat "$log" || true
+          [ "$code" = 124 ] || { echo "binary exited early with code $code"; exit 1; }
+          grep -q "UI ready" "$log"
+          if grep -qE "CRITICAL|unhandled exception in a Tk callback" "$log"; then
+            echo "uncaught exception logged"; exit 1
+          fi
+
+      - name: Launch smoke test (Windows)
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          $env:APPDATA = Join-Path $env:RUNNER_TEMP "cfg"
+          $log = Join-Path $env:APPDATA "autoclicker\pyautoclick.log"
+          $p = Start-Process -FilePath "dist\pyautoclick.exe" -PassThru
+          for ($i = 0; $i -lt 30; $i++) {
+            if ((Test-Path $log) -and (Select-String -Path $log -Pattern "UI ready" -Quiet)) { break }
+            Start-Sleep -Seconds 1
+          }
+          Start-Sleep -Seconds 5
+          $alive = -not $p.HasExited
+          Stop-Process -Id $p.Id -Force -ErrorAction SilentlyContinue
+          if (Test-Path $log) { Get-Content $log }
+          if (-not $alive) { throw "binary exited early" }
+          if (-not (Select-String -Path $log -Pattern "UI ready" -Quiet)) { throw "UI never became ready" }
+          if (Select-String -Path $log -Pattern "CRITICAL|unhandled exception in a Tk callback" -Quiet) { throw "uncaught exception logged" }
+
+      - name: Launch smoke test (macOS)
+        if: runner.os == 'macOS'
+        shell: bash
+        run: |
+          test -x dist/PyAutoClick.app/Contents/MacOS/pyautoclick
+          /usr/libexec/PlistBuddy -c "Print :CFBundleShortVersionString" dist/PyAutoClick.app/Contents/Info.plist
+          export XDG_CONFIG_HOME="$RUNNER_TEMP/cfg"
+          log="$XDG_CONFIG_HOME/autoclicker/pyautoclick.log"
+          dist/PyAutoClick.app/Contents/MacOS/pyautoclick & pid=$!
+          for _ in $(seq 30); do grep -q "UI ready" "$log" 2>/dev/null && break; sleep 1; done
+          sleep 5
+          alive=0; kill -0 "$pid" 2>/dev/null && alive=1
+          kill "$pid" 2>/dev/null || true
+          cat "$log" || true
+          [ "$alive" = 1 ] || { echo "binary exited early"; exit 1; }
+          grep -q "UI ready" "$log"
+          if grep -qE "CRITICAL|unhandled exception in a Tk callback" "$log"; then
+            echo "uncaught exception logged"; exit 1
+          fi
+
+      # Normalize artifact names so the upload step works the same on all OS
+      - name: Package Linux artifact
+        if: runner.os == 'Linux'
+        run: mv dist/pyautoclick "dist/${{ matrix.asset_name }}"
+
+      - name: Package Windows artifact
+        if: runner.os == 'Windows'
+        shell: bash
+        run: mv dist/pyautoclick.exe "dist/${{ matrix.asset_name }}"
+
+      # ditto, not zip -r: the onedir .app contains symlinks that zip -r
+      # would replace with copies, breaking the bundle layout.
+      - name: Package macOS artifact (.app bundle, zipped)
+        if: runner.os == 'macOS'
+        run: |
+          cd dist
+          ditto -c -k --sequesterRsrc --keepParent PyAutoClick.app "${{ matrix.asset_name }}"
+
+      - uses: actions/upload-artifact@v7
+        with:
+          name: ${{ matrix.asset_name }}
+          path: dist/${{ matrix.asset_name }}
+          retention-days: 7
+
+  # ---------------------------------------------------------------------
+  # Wheel + sdist: the same files go to PyPI and to the GitHub Release
+  # ---------------------------------------------------------------------
+  build-python-dist:
+    name: Build Python sdist + wheel
+    needs: [ci, verify]
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v7
+        with:
+          python-version: "3.14"
+      - name: Build sdist + wheel
+        run: |
+          python -m pip install --upgrade pip build
+          python -m build
       - name: Verify wheel contents
         run: |
           python -m zipfile -l dist/*.whl | grep -E "i18n/locales/.*\.json"
           python -m zipfile -l dist/*.whl | grep "assets/py-autoclick.png"
+      - uses: actions/upload-artifact@v7
+        with:
+          name: python-dist
+          path: dist/*
 
-      - name: Publish to PyPI
-        uses: pypa/gh-action-pypi-publish@release/v1
+  # ---------------------------------------------------------------------
+  # Publication (tags only)
+  # ---------------------------------------------------------------------
+  publish-pypi:
+    name: Publish to PyPI
+    if: startsWith(github.ref, 'refs/tags/v')
+    needs: [build-binary, build-python-dist]
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    environment:
+      name: pypi
+      url: https://pypi.org/p/pyautoclick
+    permissions:
+      id-token: write   # PyPI OIDC trusted publishing
+    steps:
+      - uses: actions/download-artifact@v8
+        with:
+          name: python-dist
+          path: dist
+      - uses: pypa/gh-action-pypi-publish@release/v1
+
+  publish-release:
+    name: Create GitHub Release
+    if: startsWith(github.ref, 'refs/tags/v')
+    needs: [publish-pypi]
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: write   # the only job allowed to write to the repository
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+
+      - name: Download all artifacts
+        uses: actions/download-artifact@v8
+        with:
+          path: artifacts
+
+      - name: Flatten artifacts into a single directory
+        run: |
+          mkdir -p release-files
+          find artifacts -type f -exec cp {} release-files/ \;
+          ls -la release-files/
+
+      - name: Extract release notes for this tag from CHANGELOG.md
+        id: notes
+        shell: bash
+        run: |
+          version="${GITHUB_REF_NAME#v}"
+          # Slice out the "## [<version>] ..." section up to the next "## ["
+          notes=$(awk -v v="$version" '
+            /^## \[/ {
+              if (in_section) exit
+              if ($0 ~ "\\["v"\\]") { in_section=1; next }
+              next
+            }
+            in_section { print }
+          ' CHANGELOG.md)
+          [ -n "$notes" ] || { echo "empty CHANGELOG section for $version"; exit 1; }
+          {
+            echo "notes<<RELNOTES_EOF"
+            echo "$notes"
+            echo "RELNOTES_EOF"
+          } >> "$GITHUB_OUTPUT"
+
+      - name: Create / update the GitHub Release
+        uses: softprops/action-gh-release@v3
+        with:
+          name: ${{ github.ref_name }}
+          body: |
+            ${{ steps.notes.outputs.notes }}
+
+            ---
+
+            **Downloads**
+
+            | Platform | File | Notes |
+            |---|---|---|
+            | Linux x86_64 | `pyautoclick-linux-x86_64` | Standalone, no Python required (glibc 2.35+: Ubuntu 22.04, Debian 12 or newer) |
+            | Windows x86_64 | `pyautoclick-windows-x86_64.exe` | Standalone, unsigned (SmartScreen warning expected) |
+            | macOS arm64 | `pyautoclick-macos-arm64.zip` | `.app` bundle, unsigned (see README: first launch) |
+            | Python wheel | `pyautoclick-*.whl` | `pipx install pyautoclick-*.whl` (any platform) |
+            | Source dist | `pyautoclick-*.tar.gz` | `pipx install pyautoclick-*.tar.gz` (any platform) |
+
+            See `CHANGELOG.md` and the [README](https://github.com/ThomasMayor/py-autoclick#readme) for installation details per OS.
+          files: release-files/*
+          draft: false
+          prerelease: false
+          fail_on_unmatched_files: true

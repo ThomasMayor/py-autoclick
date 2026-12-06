@@ -14,8 +14,10 @@ from __future__ import annotations
 import logging
 import os
 import sys
+import threading
 from logging.handlers import RotatingFileHandler
 from pathlib import Path
+from types import TracebackType
 
 from pyautoclick.paths import CONFIG_DIR
 
@@ -77,7 +79,28 @@ def configure_logging(*, log_to_file: bool = True) -> None:
     logging.getLogger("pynput").setLevel(logging.WARNING)
     logging.getLogger("PIL").setLevel(logging.WARNING)
 
+    sys.excepthook = _log_uncaught
+    threading.excepthook = _log_uncaught_in_thread
+
     _configured = True
+
+
+def _log_uncaught(
+    exc_type: type[BaseException], exc: BaseException, tb: TracebackType | None
+) -> None:
+    """Send crashes to the log file: windowed builds have no visible stderr."""
+    logging.getLogger("pyautoclick").critical("uncaught exception", exc_info=(exc_type, exc, tb))
+
+
+def _log_uncaught_in_thread(args: threading.ExceptHookArgs) -> None:
+    if args.exc_type is SystemExit:
+        return
+    name = args.thread.name if args.thread else "?"
+    logging.getLogger("pyautoclick").critical(
+        "uncaught exception in thread %s",
+        name,
+        exc_info=(args.exc_type, args.exc_value or args.exc_type(), args.exc_traceback),
+    )
 
 
 def get_log_file() -> Path:

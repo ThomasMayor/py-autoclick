@@ -1,9 +1,9 @@
 """HotkeyManager: configure, callback dispatch, listener lifecycle.
 
-These tests use the fake pynput injected by tests/conftest.py when the real
-one is not importable. The fake's ``HotKey.parse`` is a simple ``+``-split
-that raises ``ValueError`` for malformed combos — enough to exercise the
-HotkeyManager's invalid-list path and dispatch logic.
+These tests use the fake pynput that tests/conftest.py always injects. Its
+``HotKey.parse`` is a simple ``+``-split that raises ``ValueError`` for
+malformed combos, and its ``canonical`` folds case and left/right modifiers
+like the real one — enough to exercise the invalid-list path and dispatch.
 """
 
 from __future__ import annotations
@@ -80,6 +80,12 @@ class TestConfigure:
         hm.configure([{"combo": "ctrl+b", "mode": "toggle"}])
         combos = [b["combo"] for b in hm.bindings]
         assert combos == ["ctrl+b"], "previous binding must be discarded"
+
+    def test_reconfigure_stops_the_previous_listener(self, hm):
+        hm.configure([{"combo": "ctrl+a", "mode": "toggle"}])
+        old = hm.listener
+        hm.configure([{"combo": "ctrl+b", "mode": "toggle"}])
+        assert old._stopped is True, "a replaced listener must be stopped, not leaked"
 
     def test_reconfigure_resets_pressed_set(self, hm):
         hm.configure([{"combo": "ctrl+a", "mode": "toggle"}])
@@ -224,3 +230,50 @@ class TestMultipleBindings:
         hm._on_press("b")
         assert a_calls == ["a"]
         assert b_calls == ["b"]
+
+
+class TestDispatchThroughCanonical:
+    def test_side_specific_and_shifted_keys_match_the_combo(self, hm):
+        """Keys arrive as <ctrl_l> / 'E'; only canonical() makes them match <ctrl>+e."""
+        fired: list[str] = []
+        hm.configure(
+            [{"combo": "<ctrl>+<shift>+e", "mode": "toggle", "on_press": lambda: fired.append("x")}]
+        )
+
+        for key in ("<ctrl_l>", "<shift_r>", "E"):
+            hm._on_press(key)
+
+        assert fired == ["x"], "the combo must fire through canonical()"
+
+
+class TestCallbacksRunOutsideTheLock:
+    """A callback that waits for the Tk main thread must not block configure() there."""
+
+    def test_press_callback_does_not_hold_the_lock(self, hm):
+        lock_free: list[bool] = []
+
+        def cb() -> None:
+            free = hm._lock.acquire(blocking=False)
+            lock_free.append(free)
+            if free:
+                hm._lock.release()
+
+        hm.configure([{"combo": "a", "mode": "toggle", "on_press": cb}])
+        hm._on_press("a")
+
+        assert lock_free == [True], "on_press must run after the lock is released"
+
+    def test_release_callback_does_not_hold_the_lock(self, hm):
+        lock_free: list[bool] = []
+
+        def cb() -> None:
+            free = hm._lock.acquire(blocking=False)
+            lock_free.append(free)
+            if free:
+                hm._lock.release()
+
+        hm.configure([{"combo": "a", "mode": "momentary", "on_release": cb}])
+        hm._on_press("a")
+        hm._on_release("a")
+
+        assert lock_free == [True], "on_release must run after the lock is released"

@@ -135,3 +135,13 @@ def test_every_language_yields_a_title(lang: str) -> None:
 
     assert t("app_title", lang)
     assert t("tab_hold", lang)
+
+
+def test_language_code_literal_matches_languages() -> None:
+    """Settings rejects any language missing from the Literal (CLAUDE.md pitfall #2)."""
+    from typing import get_args
+
+    from pyautoclick.i18n import LANGUAGES
+    from pyautoclick.persistence.settings import LanguageCode
+
+    assert set(get_args(LanguageCode)) == set(LANGUAGES), "LanguageCode and LANGUAGES diverge"

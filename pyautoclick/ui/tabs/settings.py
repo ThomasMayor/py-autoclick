@@ -32,7 +32,7 @@ class SettingsTab(BaseTab):
             pady=8,
         )
         lang_labels = [LANG_LABELS[c] for c in LANGUAGES]
-        self.lang_var = tk.StringVar(value=LANG_LABELS[self.settings.language])
+        self.lang_var = tk.StringVar(value=LANG_LABELS[self.settings.language or "en"])
         cb_lang = ttk.Combobox(
             self,
             textvariable=self.lang_var,

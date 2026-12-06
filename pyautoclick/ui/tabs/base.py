@@ -7,11 +7,16 @@ hardcoded values so the layout mirrors automatically for RTL languages.
 
 from __future__ import annotations
 
+import tkinter as tk
 from abc import ABC, abstractmethod
+from collections.abc import Callable
 from tkinter import ttk
 from typing import ClassVar
 
+from pyautoclick.core.clicker import AutoClicker
+from pyautoclick.core.limits import SETTING_BOUNDS
 from pyautoclick.i18n import is_rtl
+from pyautoclick.persistence.settings import Settings
 from pyautoclick.ui.constants import TAB_PADDING
 from pyautoclick.ui.context import AppContext
 
@@ -83,16 +88,33 @@ class BaseTab(ttk.Frame, ABC):
     # ------------------------------------------------------------------
 
     @property
-    def settings(self):
+    def settings(self) -> Settings:
         return self.ctx.settings
 
     @property
-    def t(self):
+    def t(self) -> Callable[..., str]:
         return self.ctx.t
 
     @property
-    def clicker(self):
+    def clicker(self) -> AutoClicker:
         return self.ctx.clicker
 
     def commit(self) -> None:
         self.ctx.commit()
+
+    def apply_int_setting(self, var: tk.IntVar, name: str, push: Callable[[int], None]) -> int:
+        """Clamp a typed number to the shared bounds, then update widget, engine and disk.
+
+        A spinbox's ``to=`` only limits its arrows; typed text is clamped here
+        so the engine and the saved file always agree with ``Settings.load``.
+        Unparsable text reverts to the current setting.
+        """
+        try:
+            value = SETTING_BOUNDS[name].clamp(int(var.get()))
+        except (tk.TclError, ValueError, OverflowError):  # "inf", "1e400" overflow int()
+            value = getattr(self.settings, name)
+        var.set(value)
+        push(value)
+        setattr(self.settings, name, value)
+        self.commit()
+        return value

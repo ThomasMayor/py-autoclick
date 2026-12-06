@@ -7,6 +7,85 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed
+- **The app did not start on Windows or macOS (every version up to 0.4.2,
+  binaries and pip installs alike).** The engine
+  referred to mouse buttons that only exist in pynput's X11 backend
+  (`button8`/`button9`). Side buttons now map to X1/X2 on Windows; macOS,
+  whose pynput backend reports every extra button as the middle button,
+  offers middle and right as triggers. The test suite never saw this
+  because it replaces pynput with a fake; new tests run the real backends.
+- **Emergency stop could leave a mouse button held down.** In auto mode, a
+  panic, a stop or closing the app during a click waited for the full click
+  duration (up to minutes), and quitting at that moment never released the
+  button. The button is now released at once, and closing the app waits for
+  the release.
+- **A failed click or cursor move silently killed auto or hold mode** while
+  the window still said "running". The mode now stops, says why, and logs
+  the error; any uncaught exception now reaches the log file.
+- **Auto mode cycling through positions clicked at the wrong place** when a
+  cursor move failed. It now stops instead of clicking.
+- **Ticking "Enable auto mode" with the mouse stopped it after one click**
+  (the first click landed on the checkbox). Auto mode now starts once the
+  pointer leaves the window (on Wayland, after 3 s at most, because XWayland
+  stops tracking the pointer over native Wayland windows).
+- **After a language change the auto checkbox showed "off" while clicking
+  continued**, and the toggle shortcut needed two presses to stop.
+- **A click rate above 50 was reset to 50** at every start and language change.
+- **Values typed above a field's limit were saved, then silently reset to the
+  default** at the next start (a 15-minute interval came back as 100 ms). Fields
+  and the loader now share one set of limits and clamp to the nearest value.
+- **A damaged config file could stop the app from starting** (`config_version`
+  of the wrong type, invalid UTF-8, deep nesting), or was overwritten with the
+  defaults. It is now kept as `config.json.corrupt-<date>`; a file saved by
+  Notepad with a BOM is read normally; one bad saved position no longer erases
+  the others.
+- **Re-recording a shortcut could freeze the app** (a lock was held while
+  waiting for the UI thread).
+- **Shortcut capture recorded wrong modifiers on Windows and macOS** (NumLock
+  read as Alt on Windows, Command as Alt on macOS).
+- **Hold mode stopped after one click when the trigger and the action were the
+  same button**, and an auto click on the trigger button started hold clicks.
+  Those combinations can no longer be selected; a saved hold action equal to
+  the trigger is reset to left click, and a trigger equal to the auto action is
+  replaced at run time by a free button (the auto click is kept).
+- **Hold mode could leave its action button pressed** if the system refused the
+  release; it now retries once and logs the failure.
+- **Turning off saved positions while auto mode ran made it click the app's own
+  window.** Auto mode now waits for the pointer to leave, as at start.
+- **Saving errors (read-only or full disk) aborted the change** that triggered
+  them: a language or theme change was half applied. Changes now apply and stay
+  in memory; the failure is logged once.
+- **The "Capturing in 3s…" message disappeared at once.**
+- **The single-instance check was skipped when the lock file was read-only**
+  (e.g. left by a run under sudo).
+- **Closing the window right after start-up could fail** on Python 3.14 (pynput
+  listener stopped while starting).
+- **A client connecting to the single-instance socket without writing blocked
+  focus requests.**
+- **The Linux binaries of 0.4.0–0.4.2 needed glibc 2.42** and did not start on
+  Ubuntu 22.04/24.04 or Debian 12/13 (fixed in the release workflow).
+
+### Changed
+- The emergency-stop shortcut acts on the engine directly instead of waiting
+  for the window; `Esc` in the window is an additional emergency stop.
+- The window title shows the current activity; the status bar lists only the
+  shortcuts that are actually registered.
+- The immediate "Add" button of the Positions tab is removed: with a mouse it
+  could only record its own position. "Add (3s)" remains.
+- Arabic and Hebrew are no longer selected automatically on Linux, where Tk
+  renders them reversed; they remain available in Settings.
+- The numeric fields accept the full range the settings file always allowed
+  (interval up to 600 s, click duration and variation up to 60 s, hold
+  variation up to 10 s, click limit up to 10 000 000); the panic stop now
+  interrupts those durations.
+- The app starts even when its config directory is read-only (settings then
+  stay in memory and the single-instance check is skipped, both logged).
+- Releases: PyPI and the GitHub Release are published only after the full CI
+  passed on the tagged commit, the tag matches the package version and the
+  CHANGELOG has the section, and each binary was launched on its OS. Build
+  jobs no longer get a write token.
+
 ## [0.4.2] — 2026-12-04
 
 ### Security

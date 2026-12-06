@@ -1,8 +1,11 @@
 """Typed, validated settings dataclass with atomic JSON persistence.
 
-Loading is fault-tolerant: invalid fields silently fall back to their default
-(after logging a warning). The on-disk format carries a ``config_version`` so
-future schema changes can apply migrations on load.
+Loading never raises: out-of-range numbers are clamped to the nearest bound,
+other invalid fields fall back to their default (each with a warning), and a
+file that exists but cannot be read or parsed is moved aside as
+``config.json.corrupt-<timestamp>`` so the next save cannot destroy it. The
+on-disk format carries a ``config_version`` so future schema changes can apply
+migrations on load.
 """
 
 from __future__ import annotations
@@ -11,12 +14,15 @@ import json
 import logging
 import os
 import tempfile
+import time
 from dataclasses import asdict, dataclass, field, fields
+from pathlib import Path
 from typing import Any, Literal, get_args
 
 from pyautoclick.core.buttons import ACTION_BUTTONS, TRIGGER_BUTTONS
+from pyautoclick.core.limits import SETTING_BOUNDS
 from pyautoclick.paths import CONFIG_DIR, CONFIG_FILE
-from pyautoclick.persistence.migrations import migrate_legacy, migrate_legacy_data
+from pyautoclick.persistence.migrations import migrate_legacy_data
 
 logger = logging.getLogger(__name__)
 
@@ -28,7 +34,7 @@ ThemeName = Literal["dark", "light"]
 Position = tuple[int, int]
 
 
-@dataclass
+@dataclass(slots=True)
 class Settings:
     # --- versioning (persisted but not user-facing) ---
     config_version: int = CURRENT_CONFIG_VERSION
@@ -49,7 +55,7 @@ class Settings:
     auto_use_positions: bool = False
     auto_positions: list[Position] = field(default_factory=list)
 
-    # --- raccourcis (format pynput, "" = désactivé) ---
+    # --- hotkeys (pynput format, "" = disabled) ---
     hotkey_auto_toggle: str = "<ctrl>+<shift>+e"
     hotkey_auto_momentary: str = ""
     hotkey_panic: str = "<ctrl>+<shift>+x"
@@ -57,7 +63,7 @@ class Settings:
     # --- divers ---
     notify_enabled: bool = True
     theme: ThemeName = "dark"
-    language: LanguageCode | None = None  # None = détecter au premier lancement
+    language: LanguageCode | None = None  # None = detect at first launch
 
     # ------------------------------------------------------------------
     # Persistence
@@ -65,25 +71,26 @@ class Settings:
 
     @classmethod
     def load(cls) -> Settings:
-        """Read ``CONFIG_FILE`` if present. Invalid values fall back to defaults."""
+        """Read ``CONFIG_FILE`` if present. Never raises (see module docstring)."""
         try:
-            with open(CONFIG_FILE) as f:
+            with open(CONFIG_FILE, encoding="utf-8-sig") as f:
                 data = json.load(f)
         except FileNotFoundError:
             logger.info("no config file found, using defaults")
             return cls()
-        except (OSError, json.JSONDecodeError) as exc:
+        except (OSError, ValueError, RecursionError) as exc:
             logger.warning("config file unreadable (%s); using defaults", exc)
+            _move_aside(CONFIG_FILE)
             return cls()
 
         if not isinstance(data, dict):
             logger.warning("config root is not a mapping; using defaults")
+            _move_aside(CONFIG_FILE)
             return cls()
 
         # Apply on-disk migrations BEFORE field-by-field validation so version
         # bumps can rename/move keys.
-        version = data.get("config_version", 0)
-        data = migrate_to_current(data, from_version=version)
+        data = migrate_to_current(data, from_version=_config_version(data))
 
         # Normalize legacy values (FR labels -> stable keys) BEFORE validation,
         # otherwise the validators reject them as unknown and the user's choice
@@ -95,9 +102,13 @@ class Settings:
             if f_def.name in data:
                 _assign_validated(s, f_def.name, data[f_def.name])
 
-        # Defensive second pass on the typed instance (catches anything that
-        # slipped through, e.g. partial state set by buggy upgrade paths).
-        migrate_legacy(s)
+        # The listener sees the engine's own clicks: a hold action equal to the
+        # trigger would end the hold after one click. (An auto action equal to
+        # the trigger is resolved at run time by buttons.effective_trigger,
+        # which moves the trigger and keeps the user's auto click.)
+        if s.action == s.trigger:
+            logger.warning("hold action equals trigger %r; reset to 'left'", s.trigger)
+            s.action = "left"
         return s
 
     def save(self) -> None:
@@ -107,21 +118,22 @@ class Settings:
         cannot corrupt the existing config.
         """
         CONFIG_DIR.mkdir(parents=True, exist_ok=True)
-        # NamedTemporaryFile in same dir to keep replace atomic on POSIX
+        # Temp file in the same dir to keep replace atomic on POSIX
         fd, tmp_path = tempfile.mkstemp(prefix=".config-", suffix=".tmp", dir=str(CONFIG_DIR))
+        replaced = False
         try:
             with os.fdopen(fd, "w", encoding="utf-8") as f:
                 json.dump(asdict(self), f, indent=2, ensure_ascii=False)
                 f.flush()
                 os.fsync(f.fileno())
             os.replace(tmp_path, CONFIG_FILE)
-        except OSError:
-            logger.exception("failed to save settings to %s", CONFIG_FILE)
-            try:
-                os.unlink(tmp_path)
-            except OSError:
-                pass
-            raise
+            replaced = True
+        finally:
+            if not replaced:
+                try:
+                    os.unlink(tmp_path)
+                except OSError:
+                    pass
 
 
 # ----------------------------------------------------------------------
@@ -130,16 +142,6 @@ class Settings:
 
 # Per-field validators. Each takes the raw value and returns the validated
 # value, or raises ValueError. The default is used when a validator raises.
-_INT_BOUNDS = {
-    "cps": (1, 200),
-    "hold_jitter_ms": (0, 10_000),
-    "auto_interval_ms": (1, 600_000),
-    "auto_press_ms": (0, 60_000),
-    "auto_jitter_ms": (0, 60_000),
-    "auto_click_limit": (0, 10_000_000),
-    "config_version": (0, 1_000_000),
-}
-
 _VALID_LANGUAGES = set(get_args(LanguageCode))
 _VALID_THEMES = set(get_args(ThemeName))
 
@@ -170,12 +172,17 @@ def _validate(name: str, raw: Any) -> Any:  # noqa: PLR0911 — exhaustive switc
             raise ValueError(f"unknown action key: {raw!r}")
         return raw
 
-    if name in _INT_BOUNDS:
-        lo, hi = _INT_BOUNDS[name]
-        if not isinstance(raw, int) or isinstance(raw, bool):
+    if name in SETTING_BOUNDS:
+        if not _is_int(raw):
             raise TypeError(f"expected int, got {type(raw).__name__}")
-        if not (lo <= raw <= hi):
-            raise ValueError(f"out of range [{lo}..{hi}]: {raw}")
+        clamped = SETTING_BOUNDS[name].clamp(raw)
+        if clamped != raw:
+            logger.warning("%s=%r out of range; clamped to %r", name, raw, clamped)
+        return clamped
+
+    if name == "config_version":
+        if not _is_int(raw):
+            raise TypeError(f"expected int, got {type(raw).__name__}")
         return raw
 
     if name in ("hold_enabled", "auto_use_positions", "notify_enabled"):
@@ -186,6 +193,7 @@ def _validate(name: str, raw: Any) -> Any:  # noqa: PLR0911 — exhaustive switc
     if name in ("hotkey_auto_toggle", "hotkey_auto_momentary", "hotkey_panic"):
         if not isinstance(raw, str):
             raise TypeError(f"expected str, got {type(raw).__name__}")
+        raw.encode("utf-8")  # a lone surrogate ("\ud800") loads but could never be saved
         return raw
 
     if name == "theme":
@@ -205,15 +213,47 @@ def _validate(name: str, raw: Any) -> Any:  # noqa: PLR0911 — exhaustive switc
             raise TypeError(f"expected list, got {type(raw).__name__}")
         cleaned: list[Position] = []
         for item in raw:
-            if not isinstance(item, list | tuple) or len(item) != 2:
-                raise ValueError(f"position must be [x, y], got {item!r}")
-            x, y = item
-            if not isinstance(x, int) or not isinstance(y, int):
-                raise TypeError(f"position coords must be int, got {item!r}")
-            cleaned.append((x, y))
+            if isinstance(item, list | tuple) and len(item) == 2 and all(map(_is_int, item)):
+                cleaned.append((item[0], item[1]))
+            else:
+                logger.warning("ignoring invalid position %r (expected [x, y] ints)", item)
         return cleaned
 
     raise ValueError(f"no validator for field {name!r}")
+
+
+def _is_int(value: Any) -> bool:
+    return isinstance(value, int) and not isinstance(value, bool)
+
+
+def _config_version(data: dict[str, Any]) -> int:
+    version = data.get("config_version", 0)
+    if not _is_int(version) or version < 0:
+        logger.warning("invalid config_version %r; treating the file as v0", version)
+        return 0
+    if version > CURRENT_CONFIG_VERSION:
+        logger.warning(
+            "config written by a newer version (v%d > v%d); unknown keys will be dropped",
+            version,
+            CURRENT_CONFIG_VERSION,
+        )
+    return int(version)
+
+
+def _move_aside(path: Path) -> None:
+    """Rename an unreadable config so the next save cannot overwrite it."""
+    stem = f"{path.name}.corrupt-{time.strftime('%Y%m%d-%H%M%S')}"
+    backup = path.with_name(stem)
+    n = 1
+    while backup.exists():
+        backup = path.with_name(f"{stem}-{n}")
+        n += 1
+    try:
+        os.replace(path, backup)
+    except OSError:
+        logger.exception("could not move unreadable config %s aside", path)
+    else:
+        logger.warning("unreadable config kept as %s", backup)
 
 
 # ----------------------------------------------------------------------
@@ -233,12 +273,12 @@ def migrate_to_current(data: dict[str, Any], *, from_version: int) -> dict[str, 
         migration = _MIGRATIONS.get(version)
         if migration is None:
             logger.warning(
-                "no migration registered from v%d to v%d; relying on defaults",
+                "no migration registered from v%r to v%r; relying on defaults",
                 version,
                 version + 1,
             )
             break
-        logger.info("migrating config v%d -> v%d", version, version + 1)
+        logger.info("migrating config v%r -> v%r", version, version + 1)
         data = migration(data)
         version += 1
     data["config_version"] = CURRENT_CONFIG_VERSION

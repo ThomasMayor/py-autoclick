@@ -50,14 +50,12 @@ class PositionsTab(BaseTab):
         btns = ttk.Frame(self)
         btns.grid(row=2, column=0, columnspan=2, sticky="ew", pady=(12, 0))
         # In RTL, we still pack from the same anchor side so the visual order
-        # of buttons mirrors (Add | Add(3s) | Remove | Clear).
+        # of buttons mirrors (Add(3s) | Remove | Clear). There is no immediate
+        # "Add": clicking it would always record the button's own position.
         side = self.side("left")
-        b1 = ttk.Button(btns, text=t("btn_add"), command=self._add_current)
-        b1.pack(side=side)
-        Tooltip(b1, t("btn_add_tip"))
-        b2 = ttk.Button(btns, text=t("btn_add_delayed"), command=self._add_delayed)
-        b2.pack(side=side, padx=(6, 0))
-        Tooltip(b2, t("btn_add_delayed_tip"))
+        add = ttk.Button(btns, text=t("btn_add_delayed"), command=self._add_delayed)
+        add.pack(side=side)
+        Tooltip(add, t("btn_add_delayed_tip"))
         ttk.Button(btns, text=t("btn_remove"), command=self._remove).pack(side=side, padx=(6, 0))
         ttk.Button(btns, text=t("btn_clear"), command=self._clear).pack(side=side, padx=(6, 0))
 
@@ -70,8 +68,9 @@ class PositionsTab(BaseTab):
         self.settings.auto_positions = self.clicker.positions
         self.commit()
         self._refresh()
+        self.ctx.targets_changed()
 
-    def _add_current(self) -> None:
+    def _capture_position(self) -> None:
         try:
             x, y = self.clicker.controller.position
             pos = (int(x), int(y))
@@ -82,7 +81,7 @@ class PositionsTab(BaseTab):
 
     def _add_delayed(self) -> None:
         self.ctx.set_status(self.t("status_capture"))
-        self.after(POSITION_CAPTURE_DELAY_MS, self._add_current)
+        self.after(POSITION_CAPTURE_DELAY_MS, self._capture_position)
 
     def _remove(self) -> None:
         sel = self.pos_listbox.curselection()

@@ -3,9 +3,19 @@
 from __future__ import annotations
 
 import tkinter as tk
+from collections.abc import Callable
 from tkinter import ttk
 
-from pyautoclick.core.buttons import ACTION_BUTTONS, ACTION_KEYS
+from pyautoclick.core.buttons import ACTION_BUTTONS, ACTION_KEYS, effective_trigger
+from pyautoclick.core.limits import SETTING_BOUNDS
+from pyautoclick.ui.constants import (
+    AUTO_INTERVAL_STEP_MS,
+    AUTO_JITTER_STEP_MS,
+    AUTO_LIMIT_STEP,
+    AUTO_PRESS_STEP_MS,
+    ROW_PADY,
+    SECTION_PADY,
+)
 from pyautoclick.ui.tabs.base import BaseTab
 from pyautoclick.ui.widgets.tooltip import Tooltip
 
@@ -19,112 +29,58 @@ class AutoTab(BaseTab):
         L, C = self.col(0), self.col(1)
         SL = self.sticky_label
 
-        # Enable
-        self.auto_var = tk.BooleanVar(value=False)
+        # Enable. Mirrors the engine (App._tick keeps it in sync); only read
+        # it to decide anything.
+        self.auto_var = tk.BooleanVar(value=self.clicker.auto_running.is_set())
         cbx = ttk.Checkbutton(
             self, text=t("auto_enable"), variable=self.auto_var, command=self._on_auto_toggle
         )
-        cbx.grid(row=0, column=0, columnspan=2, sticky=SL, pady=(0, 12))
+        cbx.grid(row=0, column=0, columnspan=2, sticky=SL, pady=(0, SECTION_PADY))
         Tooltip(cbx, t("auto_enable_tip"))
 
         # Action
         ttk.Label(self, text=t("label_action"), anchor=self.anchor_label).grid(
-            row=1,
-            column=L,
-            sticky=SL,
-            pady=8,
+            row=1, column=L, sticky=SL, pady=ROW_PADY
         )
-        action_labels = [t(f"action_{k}") for k in ACTION_KEYS]
         self.auto_action_var = tk.StringVar(value=t(f"action_{s.auto_action}"))
-        cb = ttk.Combobox(
-            self, textvariable=self.auto_action_var, values=action_labels, state="readonly"
-        )
-        cb.grid(row=1, column=C, sticky="ew", pady=8)
+        cb = ttk.Combobox(self, textvariable=self.auto_action_var, state="readonly")
+        cb.configure(postcommand=lambda: cb.configure(values=self._action_labels()))
+        cb.configure(values=self._action_labels())
+        cb.grid(row=1, column=C, sticky="ew", pady=ROW_PADY)
         cb.bind("<<ComboboxSelected>>", self._on_auto_action_change)
 
-        # Interval
-        ttk.Label(self, text=t("label_interval"), anchor=self.anchor_label).grid(
-            row=2,
-            column=L,
-            sticky=SL,
-            pady=8,
+        self.auto_interval_var = self._int_row(
+            2,
+            name="auto_interval_ms",
+            label="label_interval",
+            tip="interval_tip",
+            step=AUTO_INTERVAL_STEP_MS,
+            push=self.clicker.set_auto_interval_ms,
         )
-        self.auto_interval_var = tk.IntVar(value=s.auto_interval_ms)
-        sp1 = ttk.Spinbox(
-            self,
-            from_=1,
-            to=10000,
-            increment=10,
-            textvariable=self.auto_interval_var,
-            command=self._on_interval_change,
+        self.auto_press_var = self._int_row(
+            3,
+            name="auto_press_ms",
+            label="label_press",
+            tip="press_tip",
+            step=AUTO_PRESS_STEP_MS,
+            push=self.clicker.set_auto_press_ms,
         )
-        sp1.grid(row=2, column=C, sticky="ew", pady=8)
-        sp1.bind("<FocusOut>", lambda _e: self._on_interval_change())
-        sp1.bind("<Return>", lambda _e: self._on_interval_change())
-        Tooltip(sp1, t("interval_tip"))
-
-        # Press duration
-        ttk.Label(self, text=t("label_press"), anchor=self.anchor_label).grid(
-            row=3,
-            column=L,
-            sticky=SL,
-            pady=8,
+        self.auto_jitter_var = self._int_row(
+            4,
+            name="auto_jitter_ms",
+            label="label_jitter",
+            tip="auto_jitter_tip",
+            step=AUTO_JITTER_STEP_MS,
+            push=self.clicker.set_auto_jitter_ms,
         )
-        self.auto_press_var = tk.IntVar(value=s.auto_press_ms)
-        sp2 = ttk.Spinbox(
-            self,
-            from_=0,
-            to=2000,
-            increment=5,
-            textvariable=self.auto_press_var,
-            command=self._on_press_change,
+        self.auto_limit_var = self._int_row(
+            5,
+            name="auto_click_limit",
+            label="label_limit",
+            tip="limit_tip",
+            step=AUTO_LIMIT_STEP,
+            push=self.clicker.set_auto_click_limit,
         )
-        sp2.grid(row=3, column=C, sticky="ew", pady=8)
-        sp2.bind("<FocusOut>", lambda _e: self._on_press_change())
-        sp2.bind("<Return>", lambda _e: self._on_press_change())
-        Tooltip(sp2, t("press_tip"))
-
-        # Jitter
-        ttk.Label(self, text=t("label_jitter"), anchor=self.anchor_label).grid(
-            row=4,
-            column=L,
-            sticky=SL,
-            pady=8,
-        )
-        self.auto_jitter_var = tk.IntVar(value=s.auto_jitter_ms)
-        sp3 = ttk.Spinbox(
-            self,
-            from_=0,
-            to=2000,
-            increment=5,
-            textvariable=self.auto_jitter_var,
-            command=self._on_jitter_change,
-        )
-        sp3.grid(row=4, column=C, sticky="ew", pady=8)
-        sp3.bind("<FocusOut>", lambda _e: self._on_jitter_change())
-        sp3.bind("<Return>", lambda _e: self._on_jitter_change())
-        Tooltip(sp3, t("auto_jitter_tip"))
-
-        # Click limit
-        ttk.Label(self, text=t("label_limit"), anchor=self.anchor_label).grid(
-            row=5,
-            column=L,
-            sticky=SL,
-            pady=8,
-        )
-        self.auto_limit_var = tk.IntVar(value=s.auto_click_limit)
-        sp4 = ttk.Spinbox(
-            self,
-            from_=0,
-            to=1_000_000,
-            increment=10,
-            textvariable=self.auto_limit_var,
-            command=self._on_limit_change,
-        )
-        sp4.grid(row=5, column=C, sticky="ew", pady=8)
-        sp4.bind("<FocusOut>", lambda _e: self._on_limit_change())
-        sp4.bind("<Return>", lambda _e: self._on_limit_change())
-        Tooltip(sp4, t("limit_tip"))
 
         # Cycle through positions
         self.use_positions_var = tk.BooleanVar(value=s.auto_use_positions)
@@ -134,16 +90,41 @@ class AutoTab(BaseTab):
             variable=self.use_positions_var,
             command=self._on_use_positions_change,
         )
-        cbp.grid(row=6, column=0, columnspan=2, sticky=SL, pady=(12, 0))
+        cbp.grid(row=6, column=0, columnspan=2, sticky=SL, pady=(SECTION_PADY, 0))
         Tooltip(cbp, t("use_positions_tip"))
+
+    def _int_row(
+        self, row: int, *, name: str, label: str, tip: str, step: int, push: Callable[[int], None]
+    ) -> tk.IntVar:
+        """Label + spinbox bound to the integer setting ``name``."""
+        bounds = SETTING_BOUNDS[name]
+        ttk.Label(self, text=self.t(label), anchor=self.anchor_label).grid(
+            row=row, column=self.col(0), sticky=self.sticky_label, pady=ROW_PADY
+        )
+        var = tk.IntVar(value=getattr(self.settings, name))
+
+        def apply() -> None:
+            self.apply_int_setting(var, name, push)
+
+        spin = ttk.Spinbox(
+            self, from_=bounds.lo, to=bounds.hi, increment=step, textvariable=var, command=apply
+        )
+        spin.grid(row=row, column=self.col(1), sticky="ew", pady=ROW_PADY)
+        spin.bind("<FocusOut>", lambda _e: apply())
+        spin.bind("<Return>", lambda _e: apply())
+        Tooltip(spin, self.t(tip))
+        return var
+
+    def _action_labels(self) -> list[str]:
+        """Auto actions except the hold trigger (see ``buttons.trigger_choices``)."""
+        s = self.settings
+        trigger = effective_trigger(s.trigger, s.action, s.auto_action)
+        return [self.t(f"action_{k}") for k in ACTION_KEYS if k != trigger]
 
     # -------- Callbacks --------
 
     def _on_auto_toggle(self):
-        v = self.auto_var.get()
-        self.clicker.set_auto(v)
-        if v:
-            self.ctx.notify(self.t("app_title"), self.t("notif_auto_started"))
+        self.ctx.request_auto(self.auto_var.get())
 
     def _on_auto_action_change(self, _e):
         for k in ACTION_KEYS:
@@ -153,48 +134,9 @@ class AutoTab(BaseTab):
                 self.commit()
                 return
 
-    def _on_interval_change(self):
-        try:
-            v = max(1, int(self.auto_interval_var.get()))
-        except (tk.TclError, ValueError):
-            v = self.settings.auto_interval_ms
-            self.auto_interval_var.set(v)
-        self.clicker.set_auto_interval_ms(v)
-        self.settings.auto_interval_ms = v
-        self.commit()
-
-    def _on_press_change(self):
-        try:
-            v = max(0, int(self.auto_press_var.get()))
-        except (tk.TclError, ValueError):
-            v = self.settings.auto_press_ms
-            self.auto_press_var.set(v)
-        self.clicker.set_auto_press_ms(v)
-        self.settings.auto_press_ms = v
-        self.commit()
-
-    def _on_jitter_change(self):
-        try:
-            v = max(0, int(self.auto_jitter_var.get()))
-        except (tk.TclError, ValueError):
-            v = self.settings.auto_jitter_ms
-            self.auto_jitter_var.set(v)
-        self.clicker.set_auto_jitter_ms(v)
-        self.settings.auto_jitter_ms = v
-        self.commit()
-
-    def _on_limit_change(self):
-        try:
-            v = max(0, int(self.auto_limit_var.get()))
-        except (tk.TclError, ValueError):
-            v = self.settings.auto_click_limit
-            self.auto_limit_var.set(v)
-        self.clicker.set_auto_click_limit(v)
-        self.settings.auto_click_limit = v
-        self.commit()
-
     def _on_use_positions_change(self):
         v = self.use_positions_var.get()
         self.clicker.set_use_positions(v)
         self.settings.auto_use_positions = v
         self.commit()
+        self.ctx.targets_changed()

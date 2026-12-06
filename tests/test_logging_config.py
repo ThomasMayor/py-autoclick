@@ -3,6 +3,8 @@
 from __future__ import annotations
 
 import logging
+import sys
+import threading
 from pathlib import Path
 from unittest.mock import patch
 
@@ -19,6 +21,7 @@ def _reset_state(tmp_path: Path):
     saved_handlers = root.handlers[:]
     saved_level = root.level
     saved_configured = logging_config._configured
+    saved_hooks = (sys.excepthook, threading.excepthook)
 
     # Redirect log file to a temp location and reset
     with patch.object(logging_config, "CONFIG_DIR", tmp_path):
@@ -31,6 +34,7 @@ def _reset_state(tmp_path: Path):
     root.handlers = saved_handlers
     root.level = saved_level
     logging_config._configured = saved_configured
+    sys.excepthook, threading.excepthook = saved_hooks
 
 
 def test_configure_logging_installs_handlers(tmp_path: Path) -> None:
@@ -103,12 +107,58 @@ def test_get_log_file_returns_path() -> None:
 
 
 def test_log_file_io_error_does_not_block_startup(tmp_path: Path) -> None:
-    """If the log file cannot be created, startup must continue (stderr only)."""
-    bad_dir = tmp_path / "nonexistent" / "deeply" / "nested"
+    """If the log directory cannot be created, startup must continue (stderr only)."""
+    blocker = tmp_path / "not-a-dir"
+    blocker.write_text("a file where the config directory should be")
+    bad_dir = blocker / "autoclicker"
     with patch.object(logging_config, "CONFIG_DIR", bad_dir):
         with patch.object(logging_config, "LOG_FILE", bad_dir / "test.log"):
-            with patch("os.makedirs", side_effect=OSError("permission denied")):
-                # Should not raise even with broken filesystem
-                logging_config.configure_logging()
-    # stderr handler still present
-    assert len(logging.getLogger().handlers) >= 1
+            logging_config.configure_logging()
+    handlers = logging.getLogger().handlers
+    assert len(handlers) == 1, "only the stderr handler may remain"
+    assert not isinstance(handlers[0], logging.FileHandler), "no file handler without a dir"
+
+
+def _flush() -> None:
+    for h in logging.getLogger().handlers:
+        h.flush()
+
+
+def test_uncaught_thread_exception_reaches_the_log_file(tmp_path: Path) -> None:
+    """Windowed builds have no visible stderr: a dying thread must leave a trace."""
+    logging_config.configure_logging()
+
+    def crash() -> None:
+        raise RuntimeError("loop thread died")
+
+    t = threading.Thread(target=crash, name="worker-under-test")
+    t.start()
+    t.join()
+    _flush()
+
+    text = (tmp_path / "test.log").read_text()
+    assert "worker-under-test" in text, "the thread name must be logged"
+    assert "loop thread died" in text, "the traceback must be logged"
+
+
+def test_uncaught_main_exception_reaches_the_log_file(tmp_path: Path) -> None:
+    logging_config.configure_logging()
+
+    try:
+        raise ValueError("startup crash")
+    except ValueError:
+        sys.excepthook(*sys.exc_info())
+    _flush()
+
+    assert "startup crash" in (tmp_path / "test.log").read_text(), "crash must be logged"
+
+
+def test_system_exit_in_a_thread_is_not_logged(tmp_path: Path) -> None:
+    logging_config.configure_logging()
+
+    t = threading.Thread(target=lambda: (_ for _ in ()).throw(SystemExit(0)), name="exiting")
+    t.start()
+    t.join()
+    _flush()
+
+    assert "exiting" not in (tmp_path / "test.log").read_text(), "SystemExit is a normal exit"

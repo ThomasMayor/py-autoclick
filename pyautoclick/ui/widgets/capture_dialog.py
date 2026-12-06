@@ -49,6 +49,22 @@ _MODIFIER_KEYSYMS = {
 }
 
 
+# Tk reports modifiers as event.state bits whose meaning depends on the
+# windowing system: Mod1 (0x8) is Alt on X11, NumLock on Windows and Command on
+# macOS. Unlisted bits (NumLock, ScrollLock, CapsLock) are ignored.
+_MODIFIER_BITS: dict[str, tuple[tuple[int, str], ...]] = {
+    "x11": ((0x4, "<ctrl>"), (0x1, "<shift>"), (0x8, "<alt>"), (0x40, "<cmd>")),
+    "win32": ((0x4, "<ctrl>"), (0x1, "<shift>"), (0x20000, "<alt>")),
+    "aqua": ((0x4, "<ctrl>"), (0x1, "<shift>"), (0x10, "<alt>"), (0x8, "<cmd>")),
+}
+
+
+def modifiers_from_state(state: int, windowing_system: str) -> list[str]:
+    """pynput modifier tokens held according to a Tk ``event.state``."""
+    bits = _MODIFIER_BITS.get(windowing_system, _MODIFIER_BITS["x11"])
+    return [token for mask, token in bits if state & mask]
+
+
 def _keysym_to_token(keysym: str) -> str | None:
     if keysym in _KEYSYM_MAP:
         return _KEYSYM_MAP[keysym]
@@ -74,6 +90,7 @@ def capture_hotkey_dialog(
     )
 
     state = {"done": False}
+    windowing_system = str(win.tk.call("tk", "windowingsystem"))
 
     def finish(combo):
         if state["done"]:
@@ -87,15 +104,7 @@ def capture_hotkey_dialog(
         if keysym == "Escape":
             finish(None)
             return
-        mods = []
-        if event.state & 0x4:
-            mods.append("<ctrl>")
-        if event.state & 0x1:
-            mods.append("<shift>")
-        if event.state & 0x8:
-            mods.append("<alt>")
-        if event.state & 0x40:
-            mods.append("<cmd>")
+        mods = modifiers_from_state(event.state, windowing_system)
         if keysym in _MODIFIER_KEYSYMS:
             label.config(text=in_progress_tpl.format(x="+".join(mods)))
             return

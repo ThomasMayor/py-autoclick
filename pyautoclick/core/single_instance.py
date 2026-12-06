@@ -16,13 +16,19 @@ import socket
 import sys
 import threading
 from collections.abc import Callable
+from pathlib import Path
 from typing import IO
 
 from pyautoclick.paths import CONFIG_DIR, LOCK_FILE, SOCKET_FILE
 
 logger = logging.getLogger(__name__)
 
-_PORT_FILE = CONFIG_DIR / "app.port"  # Windows-only: holds the loopback port
+_IPC_RECV_TIMEOUT_S = 1.0
+
+
+def _port_file() -> Path:
+    """Windows-only: file holding the loopback port (follows ``CONFIG_DIR``)."""
+    return CONFIG_DIR / "app.port"
 
 
 # ----------------------------------------------------------------------
@@ -50,7 +56,12 @@ else:
 
     def acquire_single_instance_lock() -> IO[str] | None:
         CONFIG_DIR.mkdir(parents=True, exist_ok=True)
-        f = open(LOCK_FILE, "w")
+        try:
+            f = open(LOCK_FILE, "w")
+        except PermissionError:
+            # e.g. a lock file left root-owned by a run under sudo: flock works
+            # on a read-only descriptor too.
+            f = open(LOCK_FILE)
         try:
             fcntl.flock(f.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
             return f
@@ -74,7 +85,7 @@ def _make_server_socket() -> tuple[socket.socket, str | int]:
         srv = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
         srv.bind(("127.0.0.1", 0))  # OS picks a free port
         port = srv.getsockname()[1]
-        _PORT_FILE.write_text(str(port))
+        _port_file().write_text(str(port))
         return srv, port
 
     try:
@@ -90,7 +101,7 @@ def _connect_to_existing(timeout: float = 1.0) -> socket.socket | None:
     """Open a client socket to the running instance, or return None."""
     if sys.platform == "win32":
         try:
-            port = int(_PORT_FILE.read_text())
+            port = int(_port_file().read_text())
         except (FileNotFoundError, OSError, ValueError):
             return None
         s = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
@@ -144,6 +155,8 @@ def start_focus_server(on_focus_request: Callable[[], None]) -> socket.socket | 
                 conn, _ = srv.accept()
             except OSError:
                 break
+            # A client that connects and never writes must not stall the server.
+            conn.settimeout(_IPC_RECV_TIMEOUT_S)
             try:
                 conn.recv(64)
             except OSError:
@@ -166,7 +179,7 @@ def cleanup_socket() -> None:
     """Remove the on-disk artefacts left by the IPC server."""
     if sys.platform == "win32":
         try:
-            _PORT_FILE.unlink()
+            _port_file().unlink()
         except (FileNotFoundError, OSError):
             pass
         return

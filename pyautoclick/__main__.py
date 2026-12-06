@@ -28,11 +28,7 @@ logger = logging.getLogger(__name__)
 
 def _show_already_running_dialog() -> None:
     """Best-effort localized warning before exiting (used as a fallback)."""
-    try:
-        s = Settings.load()
-        lang = s.language or detect_system_language()
-    except (OSError, ValueError):
-        lang = detect_system_language()
+    lang = Settings.load().language or detect_system_language()
     if lang not in LANGUAGES:
         lang = "en"
     root = tk.Tk()
@@ -47,16 +43,22 @@ def main() -> None:
     capabilities = detect_platform()
     log_platform(capabilities)
 
-    # Single-instance enforcement
-    lock = acquire_single_instance_lock()
-    if lock is None:
-        logger.info("another instance already running")
-        if signal_existing_instance():
-            logger.info("focus request delivered to existing instance, exiting")
+    # Single-instance enforcement. An unusable config dir (read-only, owned by
+    # root after a sudo run) must not prevent the app from starting. The lock
+    # handle stays referenced by this frame for the whole session.
+    try:
+        lock = acquire_single_instance_lock()
+    except OSError:
+        logger.exception("cannot create the instance lock; skipping the single-instance check")
+    else:
+        if lock is None:
+            logger.info("another instance already running")
+            if signal_existing_instance():
+                logger.info("focus request delivered to existing instance, exiting")
+                sys.exit(0)
+            logger.warning("existing instance is unreachable (zombie?); showing dialog")
+            _show_already_running_dialog()
             sys.exit(0)
-        logger.warning("existing instance is unreachable (zombie?); showing dialog")
-        _show_already_running_dialog()
-        sys.exit(0)
 
     root = tk.Tk(className="PyAutoClick")
 

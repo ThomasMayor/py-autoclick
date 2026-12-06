@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import logging
 import threading
+from collections.abc import Callable
 
 from pynput import keyboard
 
@@ -11,11 +12,15 @@ logger = logging.getLogger(__name__)
 
 
 class HotkeyManager:
-    """Listener unique qui dispatche vers plusieurs bindings.
+    """One keyboard listener dispatching to several bindings.
 
     Each binding is a dict ``{combo, mode, on_press, on_release?}`` where
     ``mode`` is ``"toggle"`` (callback once when all keys pressed) or
     ``"momentary"`` (callbacks at full-press and full-release).
+
+    Callbacks run on the listener thread *after* ``_lock`` is released: a
+    callback that waits for the Tk main thread (``root.after`` from a worker
+    thread) must never block ``configure()`` running on that main thread.
     """
 
     def __init__(self) -> None:
@@ -66,6 +71,10 @@ class HotkeyManager:
                 self.listener.stop()
             except (RuntimeError, OSError):
                 logger.exception("error stopping keyboard listener")
+            except AttributeError:
+                # pynput xorg (Python 3.14): stop() during listener start-up hits a
+                # missing _display_record because Thread already defines _context.
+                logger.warning("keyboard listener stopped during start-up", exc_info=True)
             self.listener = None
 
     def _canonical(self, key: object) -> object:
@@ -78,29 +87,32 @@ class HotkeyManager:
 
     def _on_press(self, key: object) -> None:
         ck = self._canonical(key)
+        due: list[Callable[[], None]] = []
         with self._lock:
             self.pressed.add(ck)
             for b in self.bindings:
                 if not b["active"] and b["keys"].issubset(self.pressed):
                     b["active"] = True
-                    cb = b["on_press"]
-                    if cb:
-                        try:
-                            cb()
-                        except Exception:  # never let user callback kill the listener
-                            logger.exception("hotkey on_press callback raised")
+                    if b["on_press"]:
+                        due.append(b["on_press"])
+        _run_callbacks(due, "on_press")
 
     def _on_release(self, key: object) -> None:
         ck = self._canonical(key)
+        due: list[Callable[[], None]] = []
         with self._lock:
             self.pressed.discard(ck)
             for b in self.bindings:
                 if b["active"] and not b["keys"].issubset(self.pressed):
                     b["active"] = False
-                    if b["mode"] == "momentary":
-                        cb = b["on_release"]
-                        if cb:
-                            try:
-                                cb()
-                            except Exception:  # never let user callback kill the listener
-                                logger.exception("hotkey on_release callback raised")
+                    if b["mode"] == "momentary" and b["on_release"]:
+                        due.append(b["on_release"])
+        _run_callbacks(due, "on_release")
+
+
+def _run_callbacks(callbacks: list[Callable[[], None]], kind: str) -> None:
+    for cb in callbacks:
+        try:
+            cb()
+        except Exception:  # never let user callback kill the listener
+            logger.exception("hotkey %s callback raised", kind)

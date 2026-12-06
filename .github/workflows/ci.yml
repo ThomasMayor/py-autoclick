@@ -5,6 +5,12 @@ on:
     branches: [main]
   pull_request:
     branches: [main]
+  # Called by publish.yml so that nothing is released from a commit whose
+  # checks have not passed in that very run.
+  workflow_call:
+
+permissions:
+  contents: read
 
 jobs:
   test:
@@ -19,6 +25,8 @@ jobs:
 
     steps:
       - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
 
       # Pip cache deserialization is flaky on macOS runners (the resulting
       # warning is raised at failure level by GitHub annotations even when
@@ -46,26 +54,38 @@ jobs:
         if: runner.os == 'Linux'
         run: sudo apt-get update && sudo apt-get install -y xvfb
 
-      - name: Run pytest (skip linux_only on non-Linux)
+      # The `gui` tests build the real Tk app (opt-in: they take the focus and
+      # warp the pointer); they run on Linux under Xvfb and have not yet been
+      # piloted on the Windows/macOS runners.
+      - name: Run pytest (skip linux_only and gui on non-Linux)
         if: runner.os != 'Linux'
-        run: pytest -v -m "not linux_only"
+        run: pytest -v -m "not linux_only and not gui"
 
       - name: Run pytest (full, under virtual X display)
         if: runner.os == 'Linux'
+        env:
+          PYAUTOCLICK_GUI_TESTS: "1"
         run: xvfb-run --auto-servernum pytest -v
 
       # Coverage upload via the Codecov CLI directly rather than the
       # `codecov-action` JS wrapper: a static binary has no Node runtime and
-      # no transitive actions to keep up to date.
-      # || true: a Codecov outage must not red the build.
+      # no transitive actions to keep up to date. The binary runs only if it
+      # matches the published checksum (integrity, not authenticity). Any
+      # Codecov failure is a warning: CI also gates releases.
       - name: Upload coverage to Codecov
         if: runner.os == 'Linux' && matrix.python-version == '3.12' && hashFiles('coverage.xml') != ''
         run: |
-          curl -fsSL https://cli.codecov.io/latest/linux/codecov -o /tmp/codecov
-          chmod +x /tmp/codecov
-          /tmp/codecov upload-coverage \
-            --file coverage.xml \
-            --slug ThomasMayor/py-autoclick || true
+          # An explicit && chain: `set -e` is ignored inside a `|| fallback`.
+          if curl -fsSL -o /tmp/codecov https://cli.codecov.io/latest/linux/codecov \
+            && curl -fsSL -o /tmp/codecov.SHA256SUM https://cli.codecov.io/latest/linux/codecov.SHA256SUM \
+            && (cd /tmp && sha256sum -c codecov.SHA256SUM) \
+            && chmod +x /tmp/codecov \
+            && /tmp/codecov upload-coverage --file coverage.xml --slug ThomasMayor/py-autoclick
+          then
+            echo "coverage uploaded"
+          else
+            echo "::warning::Codecov upload skipped"
+          fi
 
   lint:
     name: Lint (ruff + mypy)
@@ -73,6 +93,8 @@ jobs:
     timeout-minutes: 5
     steps:
       - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
       - uses: actions/setup-python@v7
         with:
           python-version: "3.12"

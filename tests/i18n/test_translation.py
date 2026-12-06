@@ -86,11 +86,8 @@ class TestPluralDispatch:
         many = t("label_clicks", lang, n=100)
         assert one and many, f"empty result for {lang}"
 
-    def test_locale_aware_thousands_format(self):
-        """Numbers must be formatted via the system locale thousands separator."""
-        result = t("label_clicks", "en", n=1234567)
-        # Some separator must be present (' or , or .)
-        assert any(sep in result for sep in (",", "'", ".", " ", " "))
+    def test_number_placeholder_renders_the_digits(self):
+        assert t("label_clicks", "en", n=1234567) == "Clicks: 1234567", "n_fmt is the number"
 
     def test_plural_template_without_kwargs_not_crashing(self):
         """If kwargs missing, template should be returned with placeholders intact."""
@@ -132,9 +129,18 @@ class TestDetectSystemLanguage:
         with patch("locale.getdefaultlocale", return_value=("en_US", "UTF-8")):
             assert detect_system_language() == "en"
 
-    def test_detects_arabic(self):
+    @pytest.mark.parametrize("platform", ["win32", "darwin"])
+    def test_detects_rtl_language_where_tk_renders_it(self, platform):
         with patch("locale.getdefaultlocale", return_value=("ar_SA", "UTF-8")):
-            assert detect_system_language() == "ar"
+            with patch("sys.platform", platform):
+                assert detect_system_language() == "ar", f"{platform} renders RTL text"
+
+    @pytest.mark.parametrize("loc", ["ar_SA", "he_IL"])
+    def test_rtl_system_language_is_not_auto_selected_on_linux(self, loc):
+        """Tk on X11 draws RTL text reversed and unshaped: start in English instead."""
+        with patch("locale.getdefaultlocale", return_value=(loc, "UTF-8")):
+            with patch("sys.platform", "linux"):
+                assert detect_system_language() == "en", f"{loc} must not be auto-selected"
 
     def test_unknown_language_falls_back_to_english(self):
         """A locale not in LANGUAGES must default to en (the fallback lang)."""

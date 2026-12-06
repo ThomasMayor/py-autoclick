@@ -4,15 +4,25 @@ Covers the contract:
 - The first acquire returns a non-None handle.
 - A second acquire while the first is still held returns None.
 - Releasing (closing the file / process death) frees the lock.
-- ``signal_existing_instance`` returns False when no socket exists.
+- ``signal_existing_instance`` returns False when no socket exists, and
+  delivers a focus request to a running server otherwise.
+- A client that connects and never writes does not block later requests.
 - Cleanup is idempotent.
+
+The POSIX branch (fcntl + AF_UNIX) runs on Linux and macOS. The Windows branch
+(msvcrt + loopback TCP) is not exercised here: it has never been run.
 """
 
 from __future__ import annotations
 
 import multiprocessing
+import socket
+import sys
+import tempfile
+import threading
 from pathlib import Path
 from typing import TYPE_CHECKING
+from unittest.mock import patch
 
 import pytest
 
@@ -20,12 +30,13 @@ from pyautoclick.core.single_instance import (
     acquire_single_instance_lock,
     cleanup_socket,
     signal_existing_instance,
+    start_focus_server,
 )
 
 if TYPE_CHECKING:
     from multiprocessing.synchronize import Event
 
-pytestmark = pytest.mark.linux_only
+pytestmark = pytest.mark.skipif(sys.platform == "win32", reason="POSIX branch (fcntl, AF_UNIX)")
 
 
 def test_acquire_lock_returns_handle_when_free(tmp_config_dir: Path) -> None:
@@ -120,3 +131,83 @@ def test_cleanup_socket_idempotent(tmp_config_dir: Path) -> None:
     assert not sock.exists()
     # Second call: gone but no raise.
     cleanup_socket()
+
+
+@pytest.fixture
+def short_socket(tmp_config_dir: Path):
+    """AF_UNIX paths are limited to ~104 bytes on macOS; pytest's tmp_path is longer."""
+    with tempfile.TemporaryDirectory(prefix="pac", dir="/tmp") as d:
+        sock = Path(d) / "app.sock"
+        with patch("pyautoclick.core.single_instance.SOCKET_FILE", sock):
+            yield sock
+
+
+def test_focus_request_reaches_the_running_instance(short_socket: Path) -> None:
+    focused = threading.Event()
+    srv = start_focus_server(focused.set)
+    assert srv is not None, "the focus server must start"
+    try:
+        delivered = signal_existing_instance()
+        got = focused.wait(5)
+    finally:
+        srv.close()
+
+    assert delivered is True, "the second launch must report delivery"
+    assert got, "the running instance must receive the focus request"
+
+
+def test_silent_client_does_not_block_later_requests(short_socket: Path) -> None:
+    focused = threading.Event()
+    srv = start_focus_server(focused.set)
+    assert srv is not None, "the focus server must start"
+    idle = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+    try:
+        idle.connect(str(short_socket))
+        assert focused.wait(5), "the idle connection is served after the receive timeout"
+        focused.clear()
+        assert signal_existing_instance() is True, "a real request is still accepted"
+        got = focused.wait(5)
+    finally:
+        idle.close()
+        srv.close()
+
+    assert got, "a silent client must not stall the focus server"
+
+
+def test_stale_socket_file_is_replaced(short_socket: Path) -> None:
+    """A socket file left by a crashed instance must not prevent the server from binding."""
+    short_socket.write_text("")
+    focused = threading.Event()
+    srv = start_focus_server(focused.set)
+    try:
+        assert srv is not None, "a stale socket file must be replaced"
+        assert signal_existing_instance() is True, "the new server must answer"
+        assert focused.wait(5), "focus request must arrive"
+    finally:
+        if srv is not None:
+            srv.close()
+
+
+def test_read_only_lock_file_still_locks(tmp_config_dir: Path) -> None:
+    """A lock file left root-owned (sudo run) must not disable the single-instance check."""
+    lock = tmp_config_dir / "app.lock"
+    lock.write_text("")
+    lock.chmod(0o444)
+    try:
+        first = acquire_single_instance_lock()
+        assert first is not None, "flock works on a read-only descriptor"
+        try:
+            assert acquire_single_instance_lock() is None, "the lock must still be exclusive"
+        finally:
+            first.close()
+    finally:
+        lock.chmod(0o644)
+
+
+def test_lock_error_other_than_contention_propagates(tmp_config_dir: Path) -> None:
+    """ENOLCK & co. must not be mistaken for "another instance is running"."""
+    import errno
+
+    with patch("fcntl.flock", side_effect=OSError(errno.ENOLCK, "no locks available")):
+        with pytest.raises(OSError):
+            acquire_single_instance_lock()

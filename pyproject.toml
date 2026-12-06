@@ -163,6 +163,7 @@ testpaths = ["tests"]
 markers = [
     "integration: marks tests as integration (deselect with '-m \"not integration\"')",
     "linux_only: marks tests requiring Linux (fcntl, AF_UNIX)",
+    "gui: builds the real Tk App; opt-in with PYAUTOCLICK_GUI_TESTS=1 under xvfb-run",
 ]
 
 [tool.coverage.run]

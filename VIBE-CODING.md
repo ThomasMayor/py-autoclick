@@ -1,5 +1,9 @@
 # VIBE-CODING.md — A candid retrospective on shipping enterprise-quality software in a language I don't know
 
+> Historical document: the figures below (tests, coverage, languages, versions)
+> describe the project when the initial experiment ended, in May 2026. For the
+> current state, see the README and CHANGELOG.
+
 This is the story of how I built `py-autoclick` — a small but deliberately
 over-engineered cross-platform autoclicker — almost entirely by
 conversational pair-programming with [Claude](https://claude.com), Anthropic's

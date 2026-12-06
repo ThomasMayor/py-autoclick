@@ -31,11 +31,13 @@ DISPLAY= python3 -m pytest tests/ -q
 #     real backend loaded
 python3 -m pytest tests/ -q
 
-# (c) Optional integration mode — opt-in to the real pynput
-PYAUTOCLICK_TESTS_REAL_PYNPUT=1 python3 -m pytest tests/ -q -k "smoke"
+# (c) Tk app tests (`gui` marker, opt-in) and real-backend tests, on a
+#     private virtual display only: gui tests take the focus and warp the
+#     pointer, so never enable them on the desktop session
+PYAUTOCLICK_GUI_TESTS=1 env -u DBUS_SESSION_BUS_ADDRESS xvfb-run -a python3 -m pytest tests/ -q
 ```
 
-If `(a)` and `(b)` are not BOTH green, do not push. **No exceptions.**
+If `(a)`, `(b)` and `(c)` are not ALL green, do not push. **No exceptions.**
 
 Pushing red CI for the team to see is a CAC 40-grade quality offense.
 
@@ -54,13 +56,12 @@ callback fires will work with the **fake** but silently fail with the
 **real** pynput, because `frozenset({KeyCode("a")}).issubset({"a"})` is
 `False` (different hash).
 
-Our defense: `tests/conftest.py` **always** installs the fake (unless
-`PYAUTOCLICK_TESTS_REAL_PYNPUT=1`). This guarantees test determinism. But
-it also means a developer must verify with the real pynput at least once
-(mode `b` above) to catch incompatibilities — typically import-time crashes
-on platforms without input devices.
+Our defense: `tests/conftest.py` **always** installs the fake. This
+guarantees test determinism. What the fake cannot show (the real Button
+vocabulary of each backend) is checked by `tests/core/test_buttons_backends.py`,
+which runs the real pynput in subprocesses — see Pitfall #16.
 
-### 1.2 Never import `pynput` at module load time outside `core/clicker.py` and `ui/`
+### 1.2 Never import `pynput` at module load time outside `core/clicker.py`, `core/hotkeys.py` and `ui/`
 
 `pynput`'s xorg backend tries to acquire an X display **at import time**. On
 headless CI (or any container without `Xvfb`), `from pynput.mouse import Button`
@@ -87,7 +88,8 @@ try:
 except (OSError, ValueError):
     logger.exception("risky_op failed")
 
-# Form B — wrap a user callback that must not crash the listener thread
+# Form B — at a thread boundary: a user callback, or a pynput backend call in
+# a loop thread (backend errors share no base class), that must not kill it
 try:
     user_callback()
 except Exception:    # never let a UI callback kill the listener
@@ -610,11 +612,16 @@ documented (one place to see all options), and validatable.
 ### 2.1 Layer dependency direction (one-way only)
 
 ```
-ui  →  services  →  core  →  i18n + persistence + paths + logging_config
+ui  →  services, core, persistence, i18n, logging_config
+persistence  →  core (button keys, numeric bounds), paths
+core  →  paths
 ```
 
 A layer may import from layers to its right but never to its left.
-**Verify before merging**: a quick `grep -rn "from pyautoclick.ui" pyautoclick/core pyautoclick/persistence pyautoclick/i18n pyautoclick/services` must return zero results.
+**Verify before merging**: `grep -rn "from pyautoclick.ui" pyautoclick/core pyautoclick/persistence pyautoclick/i18n pyautoclick/services`
+and `grep -rn "from pyautoclick.persistence\|from pyautoclick.services\|from pyautoclick.i18n" pyautoclick/core`
+must both return zero results. `persistence` may import only the pure modules
+`core.buttons` and `core.limits` from `core`.
 
 ### 2.2 No `tkinter` import in `core/`, `persistence/`, `i18n/`, `services/`
 
@@ -714,7 +721,9 @@ tests/test_smoke.py                     ←→ cross-cutting smoke tests
 
 ### 3.6 Markers must match `pyproject.toml`
 
-Currently registered: `linux_only`, `integration`. Adding a new marker
+Currently registered: `linux_only`, `integration`, `gui` (builds the real
+Tk app; skipped unless `PYAUTOCLICK_GUI_TESTS=1`, to be set only under
+`xvfb-run` because these tests take the focus and warp the pointer). Adding a new marker
 requires a line in `[tool.pytest.ini_options].markers` (we use
 `--strict-markers` so unknown markers fail collection).
 
@@ -748,6 +757,8 @@ Run **all of these** locally before any push:
 - [ ] **`DISPLAY= python3 -m pytest tests/ -q`** → all green (headless mode)
 - [ ] **`python3 -m pytest tests/ -q`** → all green (display mode — catches
   fake/real divergence, see §1.1)
+- [ ] **`PYAUTOCLICK_GUI_TESTS=1 env -u DBUS_SESSION_BUS_ADDRESS xvfb-run -a python3 -m pytest tests/ -q`**
+  → all green, `gui` tests included (see §1.1 c)
 - [ ] **`DISPLAY= python3 -m pytest tests/ -q -m "not linux_only"`** → green
   and coverage comfortably above 80 % (what the macOS / Windows CI jobs
   run — see Pitfall #14)
@@ -942,9 +953,8 @@ because `"a" in {"a"}` is `True`, but with the real backend
 fired. Local runs and CI **disagreed silently** because each loaded a
 different backend.
 
-**Fix**: `tests/conftest.py` now **always** installs the fake (unless
-`PYAUTOCLICK_TESTS_REAL_PYNPUT=1`). Tests are deterministic regardless of
-the local DISPLAY state.
+**Fix**: `tests/conftest.py` now **always** installs the fake. Tests are
+deterministic regardless of the local DISPLAY state.
 
 **Prevention** — the rule that prevents future occurrences:
 
@@ -999,7 +1009,7 @@ serves the last Windows/macOS installer (3.12.10), while Linux gets the
 newest patch. PyInstaller embeds that interpreter, so ~60 security fixes
 (about 15 CVEs) were missing from two of the three binaries.
 
-**Fix**: `release.yml` and `publish.yml` build with Python 3.14, a
+**Fix**: the release workflow (`publish.yml`) builds with Python 3.14, a
 branch in full support with installers on every OS.
 
 **Prevention**:
@@ -1011,6 +1021,64 @@ branch in full support with installers on every OS.
    build jobs in the release logs: the patch versions must match.
 3. `pip-audit` does not cover the interpreter or the libraries bundled
    with it (OpenSSL, expat, Tcl/Tk): check those separately.
+
+### Pitfall #16 — The fake pynput hid a start-up crash on Windows and macOS
+
+**Symptom**: 13 green CI jobs, yet v0.4.0–0.4.2 could not start on Windows
+or macOS: `AttributeError: type object 'Button' has no attribute 'button8'`.
+
+**Cause**: pynput's backends do not share one `Button` enum (xorg:
+`button8`…`button30`; win32: `x1`/`x2`; darwin: left/middle/right only).
+The fake `Button` namespace in conftest had every name, so no test could see
+a missing one.
+
+**Fix**: `core/buttons.py` resolves keys per backend (aliases, `available()`,
+`effective()`); `tests/core/test_buttons_backends.py` runs the real pynput in
+subprocesses, including its `dummy` backend, which has darwin's members.
+
+**Prevention**: a fake must not be more permissive than the narrowest real
+implementation. When code names a third-party constant, check it exists in
+every backend, and keep one test that runs without the fake.
+
+### Pitfall #17 — Never hold a lock across a call that may wait for another thread
+
+**Symptom** (found by audit, reproduced with faulthandler): re-recording a
+shortcut could freeze the app.
+
+**Cause**: `HotkeyManager` called the hotkey callbacks while holding its
+lock; the callbacks call `root.after`, which from a worker thread *waits*
+for the Tk main thread, while the main thread waited for the same lock in
+`configure()`. The engine has the same trap on Windows: `SendInput` waits for
+the low-level mouse hook, whose callback (`AutoClicker._on_click`) takes the
+engine lock.
+
+**Fix**: collect callbacks under the lock, call them after releasing it; the
+engine never holds its lock across a controller call or a callback.
+
+**Prevention**: under a lock, only read and write state. Callbacks, I/O,
+`root.after` from a worker thread and pynput controller calls happen outside.
+
+### Pitfall #18 — Tk widgets call their command when the code sets them
+
+**Symptom**: any click rate above 50 was reset to 50 at every start.
+
+**Cause**: `ttk.Scale.set()` runs the scale's `command`; the build code set the
+slider (max 50) after attaching the command, which then saved 50.
+
+**Prevention**: a callback that writes settings must ignore values equal to
+the current setting, or be attached after the initial `set()`. Cover it with a
+`gui` test that builds the app from a config and reads the config back.
+
+### Pitfall #19 — A Spinbox `to=` only limits its arrows
+
+**Symptom**: a typed 900000 ms interval was used and saved, then reset to the
+100 ms default at the next start; a huge value could overflow the loop wait.
+
+**Fix**: one bounds table, `core/limits.py`, used by the spinboxes, the UI
+clamp (`BaseTab.apply_int_setting`), `Settings.load` (clamp to the nearest
+bound) and the engine setters.
+
+**Prevention**: a numeric limit is defined once, in `core/limits.py`.
 
 ---
 

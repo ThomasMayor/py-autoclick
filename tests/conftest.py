@@ -12,10 +12,26 @@ extraction. But tests for ``core/clicker`` and ``core/hotkeys`` need to
 exercise code that does ``from pynput import mouse`` / ``from pynput import
 keyboard`` at module load.
 
-To allow those tests to run anywhere, we inject a minimal fake into
-``sys.modules`` **only if the real pynput cannot be imported**. When the
-real pynput is available (DISPLAY set, valid xorg backend), it wins and
-tests run against the real classes — no fakery.
+The fake is **always** injected, whether or not the real pynput could load
+(see CLAUDE.md pitfall #13): tests then behave the same with and without a
+display. What the fake does not emulate is checked elsewhere:
+
+- the real Button vocabulary of each backend: ``tests/core/test_buttons_backends.py``
+  (subprocesses without the fake);
+- the real input devices, permissions and event delivery: manual protocol in
+  README "Testing".
+
+What the fake emulates, and what it does not:
+
+- ``mouse.Button``: the xorg names the code uses (left, middle, right,
+  button8, button9); equality by name. Other backends' vocabularies are
+  simulated in tests/core/test_buttons.py and checked for real in
+  tests/core/test_buttons_backends.py.
+- ``mouse.Controller``: records calls (MagicMock); never moves the pointer.
+- ``mouse.Listener`` / ``keyboard.Listener``: no thread; ``_stopped`` records stop().
+- ``keyboard.HotKey.parse``: splits on ``+`` (looser grammar than pynput's).
+- ``keyboard.Listener.canonical``: lower-cases and folds left/right modifiers
+  (``<ctrl_l>`` -> ``<ctrl>``), like the real one, so a missing call is caught.
 """
 
 from __future__ import annotations
@@ -31,7 +47,7 @@ from unittest.mock import MagicMock, patch
 import pytest
 
 # ---------------------------------------------------------------------------
-# Fake pynput injection (only if the real one cannot import)
+# Fake pynput injection (always)
 # ---------------------------------------------------------------------------
 
 
@@ -114,6 +130,12 @@ def _install_fake_pynput() -> None:
             self._stopped = True
 
         def canonical(self, key):
+            if not isinstance(key, str):
+                return key
+            key = key.lower()
+            for side in ("_l>", "_r>"):
+                if key.endswith(side):
+                    return key[: -len(side)] + ">"
             return key
 
     fake_mouse = ModuleType("pynput.mouse")
@@ -141,13 +163,32 @@ def _install_fake_pynput() -> None:
 #   produce hash mismatches and never fire callbacks under the real backend.
 # - The real ``mouse.Listener.start()`` may abort on platforms without input
 #   devices (CI runners on Windows / macOS without Accessibility) → SIGABRT.
-# - We test PyAutoClick's logic, not pynput's. The real pynput is exercised
-#   manually when the app actually runs.
-#
-# To keep an escape hatch, ``PYAUTOCLICK_TESTS_REAL_PYNPUT=1`` opts out of
-# the fake injection for explicit integration runs.
-if not os.environ.get("PYAUTOCLICK_TESTS_REAL_PYNPUT"):
-    _install_fake_pynput()
+# - We test PyAutoClick's logic, not pynput's. Real-backend checks run in
+#   subprocesses (tests/core/test_buttons_backends.py).
+_install_fake_pynput()
+
+
+# ---------------------------------------------------------------------------
+# gui tests: opt-in only
+# ---------------------------------------------------------------------------
+
+GUI_TESTS_ENV = "PYAUTOCLICK_GUI_TESTS"
+
+
+def pytest_collection_modifyitems(config: pytest.Config, items: list[pytest.Item]) -> None:
+    """Skip ``gui`` tests unless explicitly enabled.
+
+    They open windows, take the keyboard focus and warp the pointer: on a
+    developer's real display they would act on the desktop session. Enable
+    them only on a private virtual display:
+    ``PYAUTOCLICK_GUI_TESTS=1 xvfb-run -a python3 -m pytest tests/``.
+    """
+    if os.environ.get(GUI_TESTS_ENV) == "1":
+        return
+    skip = pytest.mark.skip(reason=f"set {GUI_TESTS_ENV}=1 under xvfb-run to run gui tests")
+    for item in items:
+        if "gui" in item.keywords:
+            item.add_marker(skip)
 
 
 # ---------------------------------------------------------------------------

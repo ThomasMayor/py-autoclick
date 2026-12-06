@@ -1,7 +1,7 @@
 # -*- mode: python ; coding: utf-8 -*-
 """PyInstaller build spec for py-autoclick — GUI-mode, multi-OS.
 
-Driven by .github/workflows/release.yml at tag time. Produces:
+Driven by .github/workflows/publish.yml at tag time. Produces:
   - Linux:   ./dist/pyautoclick                 (single-file ELF binary)
   - Windows: ./dist/pyautoclick.exe              (single-file PE binary, no console)
   - macOS:   ./dist/PyAutoClick.app              (onedir .app bundle, no console)
@@ -36,9 +36,8 @@ hiddenimports += collect_submodules("pynput")
 hiddenimports += collect_submodules("sv_ttk")
 datas += collect_data_files("sv_ttk")
 
-# Icon: PNG works on Linux directly. Windows wants .ico, macOS wants .icns;
-# without those, PyInstaller falls back to the default icon (acceptable for
-# v0.3.3 — proper icons can be added later without changing the spec).
+# Icon: one PNG for every OS. PyInstaller converts it to .ico (Windows) and
+# .icns (macOS) with Pillow, which the release workflow installs for that.
 ICON_PATH = ASSETS_DIR / "py-autoclick.png"
 icon_arg = str(ICON_PATH) if ICON_PATH.exists() else None
 

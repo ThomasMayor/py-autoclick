@@ -47,6 +47,8 @@ class LifecycleContext:
     toggle_theme: Callable[[], None]
     change_language: Callable[[str], None]
     refresh_hotkeys: Callable[[], None]
+    request_auto: Callable[[bool], None]  # the only way the UI starts/stops auto mode
+    targets_changed: Callable[[], None]  # positions toggled/edited while auto may run
     capabilities: PlatformCapabilities
 
 
@@ -98,6 +100,14 @@ class AppContext:
     @property
     def refresh_hotkeys(self) -> Callable[[], None]:
         return self.lifecycle.refresh_hotkeys
+
+    @property
+    def request_auto(self) -> Callable[[bool], None]:
+        return self.lifecycle.request_auto
+
+    @property
+    def targets_changed(self) -> Callable[[], None]:
+        return self.lifecycle.targets_changed
 
     @property
     def capabilities(self) -> PlatformCapabilities:
