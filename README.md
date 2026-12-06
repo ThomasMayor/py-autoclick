@@ -63,7 +63,7 @@ Release](https://github.com/ThomasMayor/py-autoclick/releases/latest):
 
 | Platform | File | Notes |
 |---|---|---|
-| Linux x86_64 | `pyautoclick-linux-x86_64` | `chmod +x`, then run it. Releases after 0.4.2 need glibc 2.35 or newer (Ubuntu 22.04, Debian 12 or later); 0.4.0–0.4.2 needed glibc 2.42. |
+| Linux x86_64 | `pyautoclick-linux-x86_64` | `chmod +x`, then run it. Needs glibc 2.35 or newer (Ubuntu 22.04, Debian 12 or later) since 0.5.0; 0.4.0–0.4.2 needed glibc 2.42. |
 | Windows x86_64 | `pyautoclick-windows-x86_64.exe` | Double-click. SmartScreen may warn (the binary is unsigned): "More info → Run anyway". |
 | macOS arm64 | `pyautoclick-macos-arm64.zip` | Unzip, drag `PyAutoClick.app` into `/Applications`. The app is unsigned: on first launch macOS refuses to open it; go to **System Settings → Privacy & Security** and click **Open Anyway** (older macOS: right-click → Open). Then grant the permissions described in [macOS](#macos). |
 
@@ -142,8 +142,8 @@ delete the directory above and any `.desktop` file you created.
 |---|---|---|
 | Linux X11 | ✅ **Reference platform** | All features; used daily by the author. |
 | Linux Wayland | ⚠️ Partial | No global keyboard shortcuts; see below. |
-| Windows 10 / 11 | ⚠️ Not validated on real hardware | No version up to 0.4.2 started on Windows (see CHANGELOG). Reports welcome. |
-| macOS (arm64) | ⚠️ Not validated on real hardware | No version up to 0.4.2 started on macOS. Needs two permissions; no side-button trigger. |
+| Windows 10 / 11 | ⚠️ Not validated on real hardware | Starts since 0.5.0 (checked on CI runners); no earlier version did (see CHANGELOG). Reports welcome. |
+| macOS (arm64) | ⚠️ Not validated on real hardware | Starts since 0.5.0 (checked on CI runners); no earlier version did. Needs two permissions; no side-button trigger. |
 
 ### Linux: X11 vs Wayland
 

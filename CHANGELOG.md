@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.5.0] — 2026-12-06
+
 ### Fixed
 - **The app did not start on Windows or macOS (every version up to 0.4.2,
   binaries and pip installs alike).** The engine
