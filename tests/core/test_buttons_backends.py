@@ -50,6 +50,12 @@ from pyautoclick.core.clicker import AutoClicker
 c = AutoClicker()
 key = effective_trigger("button8", "left", "left")
 c.set_trigger(TRIGGER_BUTTONS[key])
+# The dummy backend's listener thread dies at once (its run loop is not
+# implemented) and prints a traceback. Wait for it: a daemon thread still
+# writing to stderr at interpreter shutdown aborts the process on Python 3.11.
+# Thread.join, not the listener's own join(), which then waits on a queue.
+import threading
+threading.Thread.join(c._mouse_listener, 10)
 print(key, TRIGGER_BUTTONS.available())
 """
     result = _run(code, PYNPUT_BACKEND="dummy")
