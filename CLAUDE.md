@@ -1080,6 +1080,30 @@ bound) and the engine setters.
 
 **Prevention**: a numeric limit is defined once, in `core/limits.py`.
 
+### Pitfall #20 — pynput names a key differently on each system
+
+**Symptom**: Shift+1 could not be recorded ("Unrecognized key: exclam"). Once
+accepted, `<shift>+!` would never fire on Windows, and fired on Shift alone on
+Linux after Shift was released first.
+
+**Cause**: `Listener.canonical()` differs per backend. Windows folds every key
+press to the character the key types without modifier (`1`); X11 and macOS keep
+the character typed (`!`) and report a release at the level current at release
+time (`1` once Shift is up). Under AltGr or in a second layout group, the xorg
+backend reads another character than Tk shows. Tk 8.6 names `!` "exclam",
+Tk 9 names it "!".
+
+**Fix**: `capture_dialog.key_token` writes the token pynput reports on the
+running system; `HotkeyManager` forgets the pressed character keys when a
+modifier is released or a release matches no pressed key (a held key repeats
+as presses only, so the final release can match a repeat); X11 AltGr captures
+are refused.
+
+**Prevention**: check a combo against the real listener, not only the fake:
+`tests/ui/test_hotkey_capture_x11.py` types real keys under Xvfb (hold an X
+connection before `setxkbmap`: Xvfb resets its keymap when its last client
+leaves). Windows and macOS have no such test yet.
+
 ---
 
 ## 7. When in doubt

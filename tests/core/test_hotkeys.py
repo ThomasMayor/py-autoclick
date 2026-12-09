@@ -48,20 +48,20 @@ class TestConfigure:
         invalid = hm.configure(
             [
                 {"combo": "++", "mode": "toggle"},
-                {"combo": "ctrl+a", "mode": "toggle"},
+                {"combo": "<ctrl>+a", "mode": "toggle"},
             ]
         )
         assert "++" in invalid
         # The valid one is registered
         assert len(hm.bindings) == 1
-        assert hm.bindings[0]["combo"] == "ctrl+a"
+        assert hm.bindings[0]["combo"] == "<ctrl>+a"
 
     def test_valid_combos_register_with_correct_mode(self, hm):
         hm.configure(
             [
-                {"combo": "ctrl+a", "mode": "toggle", "on_press": lambda: None},
+                {"combo": "<ctrl>+a", "mode": "toggle", "on_press": lambda: None},
                 {
-                    "combo": "ctrl+b",
+                    "combo": "<ctrl>+b",
                     "mode": "momentary",
                     "on_press": lambda: None,
                     "on_release": lambda: None,
@@ -72,25 +72,25 @@ class TestConfigure:
         assert modes == ["toggle", "momentary"]
 
     def test_configure_starts_listener_when_specs_present(self, hm):
-        hm.configure([{"combo": "ctrl+a", "mode": "toggle"}])
+        hm.configure([{"combo": "<ctrl>+a", "mode": "toggle"}])
         assert hm.listener is not None
 
     def test_reconfigure_replaces_previous_bindings(self, hm):
-        hm.configure([{"combo": "ctrl+a", "mode": "toggle"}])
-        hm.configure([{"combo": "ctrl+b", "mode": "toggle"}])
+        hm.configure([{"combo": "<ctrl>+a", "mode": "toggle"}])
+        hm.configure([{"combo": "<ctrl>+b", "mode": "toggle"}])
         combos = [b["combo"] for b in hm.bindings]
-        assert combos == ["ctrl+b"], "previous binding must be discarded"
+        assert combos == ["<ctrl>+b"], "previous binding must be discarded"
 
     def test_reconfigure_stops_the_previous_listener(self, hm):
-        hm.configure([{"combo": "ctrl+a", "mode": "toggle"}])
+        hm.configure([{"combo": "<ctrl>+a", "mode": "toggle"}])
         old = hm.listener
-        hm.configure([{"combo": "ctrl+b", "mode": "toggle"}])
+        hm.configure([{"combo": "<ctrl>+b", "mode": "toggle"}])
         assert old._stopped is True, "a replaced listener must be stopped, not leaked"
 
     def test_reconfigure_resets_pressed_set(self, hm):
-        hm.configure([{"combo": "ctrl+a", "mode": "toggle"}])
+        hm.configure([{"combo": "<ctrl>+a", "mode": "toggle"}])
         hm.pressed.add("phantom")
-        hm.configure([{"combo": "ctrl+b", "mode": "toggle"}])
+        hm.configure([{"combo": "<ctrl>+b", "mode": "toggle"}])
         assert hm.pressed == set(), "pressed set must be reset on reconfigure"
 
 
@@ -101,7 +101,7 @@ class TestConfigure:
 
 class TestStop:
     def test_stop_clears_listener(self, hm):
-        hm.configure([{"combo": "ctrl+a", "mode": "toggle"}])
+        hm.configure([{"combo": "<ctrl>+a", "mode": "toggle"}])
         assert hm.listener is not None
         hm.stop()
         assert hm.listener is None, "listener reference cleared after stop"
@@ -111,7 +111,7 @@ class TestStop:
         hm.stop()  # must not raise
 
     def test_stop_idempotent(self, hm):
-        hm.configure([{"combo": "ctrl+a", "mode": "toggle"}])
+        hm.configure([{"combo": "<ctrl>+a", "mode": "toggle"}])
         hm.stop()
         hm.stop()  # second call must not raise
 
@@ -277,3 +277,138 @@ class TestCallbacksRunOutsideTheLock:
         hm._on_release("a")
 
         assert lock_free == [True], "on_release must run after the lock is released"
+
+
+class TestKeyReleasedAtAnotherShiftLevel:
+    """X11 and macOS report Shift+1 as "!" at press, "1" at release once Shift is up."""
+
+    def test_shift_released_first_does_not_leave_the_symbol_pressed(self, hm):
+        fired: list[str] = []
+        hm.configure(
+            [{"combo": "<shift>+!", "mode": "toggle", "on_press": lambda: fired.append("x")}]
+        )
+
+        hm._on_press("<shift_l>")
+        hm._on_press("!")
+        hm._on_release("<shift_l>")
+        hm._on_release("1")
+        hm._on_press("<shift_l>")
+
+        assert "!" not in hm.pressed, "a key released at another level must not stay pressed"
+        assert fired == ["x"], "Shift alone must not fire <shift>+! again"
+
+    def test_key_repeated_after_shift_release_does_not_leave_the_symbol_pressed(self, hm):
+        """A held key repeats as presses only: "1", "1", ... then one release of "1"."""
+        fired: list[str] = []
+        hm.configure(
+            [{"combo": "<shift>+!", "mode": "toggle", "on_press": lambda: fired.append("x")}]
+        )
+
+        hm._on_press("<shift_l>")
+        hm._on_press("!")
+        hm._on_release("<shift_l>")
+        for _ in range(3):
+            hm._on_press("1")
+        hm._on_release("1")
+        hm._on_press("<shift_l>")
+
+        assert "!" not in hm.pressed, "the symbol must not outlive its key"
+        assert fired == ["x"], "Shift alone must not fire <shift>+! again"
+
+    def test_held_function_key_survives_a_modifier_release(self, hm):
+        """Hold-to-click on F5 must not stop when Shift is tapped meanwhile."""
+        events: list[str] = []
+        hm.configure(
+            [
+                {
+                    "combo": "<f5>",
+                    "mode": "momentary",
+                    "on_press": lambda: events.append("press"),
+                    "on_release": lambda: events.append("release"),
+                }
+            ]
+        )
+
+        hm._on_press("<f5>")
+        hm._on_press("<shift_l>")
+        hm._on_release("<shift_l>")
+
+        assert events == ["press"], "a key without a character is not forgotten"
+        assert "<f5>" in hm.pressed, "F5 is still held"
+
+    def test_held_modifiers_survive_a_release_at_another_level(self, hm):
+        fired: list[str] = []
+        hm.configure(
+            [{"combo": "<ctrl>+<shift>+!", "mode": "toggle", "on_press": lambda: fired.append("x")}]
+        )
+
+        for key in ("<ctrl_l>", "<shift_l>", "!"):
+            hm._on_press(key)
+        hm._on_release("<shift_l>")
+        hm._on_release("1")
+        hm._on_press("<shift_r>")
+        hm._on_press("!")
+
+        assert hm.pressed == {"<ctrl>", "<shift>", "!"}, "Ctrl is still held"
+        assert fired == ["x", "x"], "the combo fires again while Ctrl stays held"
+
+    def test_momentary_combo_stops_when_shift_is_released_first(self, hm):
+        events: list[str] = []
+        hm.configure(
+            [
+                {
+                    "combo": "<shift>+!",
+                    "mode": "momentary",
+                    "on_press": lambda: events.append("press"),
+                    "on_release": lambda: events.append("release"),
+                }
+            ]
+        )
+
+        hm._on_press("<shift_l>")
+        hm._on_press("!")
+        hm._on_release("<shift_l>")
+        hm._on_release("1")
+        hm._on_press("<shift_l>")
+
+        assert events == ["press", "release"], "hold-to-click stops and does not restart"
+
+
+class TestCapturedSymbolCombos:
+    """Combos the capture dialog now writes for keys typed with Shift."""
+
+    def test_plus_key_combo_parses_and_fires(self, hm):
+        """Swiss layouts type + with Shift+1: pynput reads "<shift>++" as Shift and plus."""
+        fired: list[str] = []
+        invalid = hm.configure(
+            [{"combo": "<shift>++", "mode": "toggle", "on_press": lambda: fired.append("x")}]
+        )
+
+        hm._on_press("<shift_r>")
+        hm._on_press("+")
+
+        assert invalid == [], "<shift>++ is valid pynput syntax"
+        assert fired == ["x"], "Shift and plus fire the combo"
+
+    def test_emergency_stop_on_a_shifted_symbol_fires_once_per_press(self, hm):
+        panics: list[str] = []
+        hm.configure(
+            [
+                {"combo": "<ctrl>+<shift>+x", "mode": "toggle", "on_press": lambda: None},
+                {
+                    "combo": "<ctrl>+<shift>+!",
+                    "mode": "toggle",
+                    "on_press": lambda: panics.append("x"),
+                },
+            ]
+        )
+
+        for _ in range(2):
+            for key in ("<ctrl_l>", "<shift_l>", "!"):
+                hm._on_press(key)
+            for key in ("<shift_l>", "1", "<ctrl_l>"):
+                hm._on_release(key)
+        hm._on_press("<ctrl_l>")
+        hm._on_press("<shift_l>")
+
+        assert panics == ["x", "x"], "each press fires the stop once, Ctrl+Shift alone never"

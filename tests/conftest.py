@@ -29,9 +29,17 @@ What the fake emulates, and what it does not:
   tests/core/test_buttons_backends.py.
 - ``mouse.Controller``: records calls (MagicMock); never moves the pointer.
 - ``mouse.Listener`` / ``keyboard.Listener``: no thread; ``_stopped`` records stop().
-- ``keyboard.HotKey.parse``: splits on ``+`` (looser grammar than pynput's).
+- ``keyboard.HotKey.parse``: pynput's grammar (``+`` right after a separator
+  is the plus key, a key is one character or a ``<name>``; duplicates are
+  rejected), returning lower-case strings. ``<name>`` is not checked against
+  pynput's ``Key`` names.
 - ``keyboard.Listener.canonical``: lower-cases and folds left/right modifiers
   (``<ctrl_l>`` -> ``<ctrl>``), like the real one, so a missing call is caught.
+  Modifiers come back as ``keyboard.Key`` and one-character keys with a
+  ``char`` attribute (``str`` subclasses here), other keys as plain strings,
+  as the real one returns ``Key``, ``KeyCode(char=...)`` or ``KeyCode(vk=...)``.
+  The real backends report a character at its shift level (``!`` for Shift+1
+  on X11): tests pass those characters explicitly.
 """
 
 from __future__ import annotations
@@ -103,18 +111,42 @@ def _install_fake_pynput() -> None:
         def canonical(self, key):
             return key
 
+    class _Key(str):
+        """Stand-in for ``pynput.keyboard.Key``: what ``canonical()`` returns for a modifier."""
+
+    class _CharKey(str):
+        """Stand-in for ``KeyCode.from_char``: what ``canonical()`` returns for a character."""
+
+        @property
+        def char(self) -> str:
+            return str(self)
+
+    modifiers = {"<alt>", "<alt_gr>", "<cmd>", "<ctrl>", "<shift>"}
+
     class _HotKey:
         """Mock ``pynput.keyboard.HotKey`` — only ``parse`` is needed in tests."""
 
         @staticmethod
         def parse(combo: str):
-            # Real pynput returns a frozenset of Key/KeyCode. Tests only need
-            # consistent hashable elements, so we split by '+' and yield
-            # placeholder strings. ValueErrors must propagate for unparseable
-            # combos so the HotkeyManager invalid-list logic stays exercised.
-            if not combo or "++" in combo or combo.startswith("+") or combo.endswith("+"):
+            # Same splitting and validation as pynput's HotKey.parse, with
+            # placeholder strings instead of Key/KeyCode objects.
+            parts: list[str] = []
+            start = 0
+            for i, c in enumerate(combo):
+                if c == "+" and i != start:
+                    parts.append(combo[start:i])
+                    start = i + 1
+            if start == len(combo):
                 raise ValueError(f"unparseable: {combo!r}")
-            return [p.strip() for p in combo.split("+") if p.strip()]
+            parts.append(combo[start:])
+            keys = []
+            for part in parts:
+                if len(part) != 1 and not (len(part) > 2 and part[0] == "<" and part[-1] == ">"):
+                    raise ValueError(f"unparseable: {part!r}")
+                keys.append(part.lower())
+            if len(keys) != len(set(keys)):
+                raise ValueError(f"duplicate key: {combo!r}")
+            return keys
 
     class _KeyboardListener:
         def __init__(self, on_press=None, on_release=None, **_kw) -> None:
@@ -135,8 +167,10 @@ def _install_fake_pynput() -> None:
             key = key.lower()
             for side in ("_l>", "_r>"):
                 if key.endswith(side):
-                    return key[: -len(side)] + ">"
-            return key
+                    key = key[: -len(side)] + ">"
+            if key in modifiers:
+                return _Key(key)
+            return _CharKey(key) if len(key) == 1 else key
 
     fake_mouse = ModuleType("pynput.mouse")
     fake_mouse.Button = _ButtonNamespace
@@ -145,6 +179,7 @@ def _install_fake_pynput() -> None:
 
     fake_keyboard = ModuleType("pynput.keyboard")
     fake_keyboard.HotKey = _HotKey
+    fake_keyboard.Key = _Key
     fake_keyboard.Listener = _KeyboardListener
 
     fake_pynput = ModuleType("pynput")

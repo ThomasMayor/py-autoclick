@@ -101,13 +101,29 @@ class HotkeyManager:
         ck = self._canonical(key)
         due: list[Callable[[], None]] = []
         with self._lock:
+            was_pressed = ck in self.pressed
             self.pressed.discard(ck)
+            if not was_pressed or isinstance(ck, keyboard.Key):
+                _forget_character_keys(self.pressed)
             for b in self.bindings:
                 if b["active"] and not b["keys"].issubset(self.pressed):
                     b["active"] = False
                     if b["mode"] == "momentary" and b["on_release"]:
                         due.append(b["on_release"])
         _run_callbacks(due, "on_release")
+
+
+def _forget_character_keys(pressed: set[object]) -> None:
+    """Forget the pressed keys that type a character.
+
+    X11 and macOS report such a key at the shift level of each event: Shift+1
+    is pressed as ``!`` then, once Shift is up, repeated and released as
+    ``1``. A ``!`` left in ``pressed`` would let Shift alone fire ``<shift>+!``
+    later. Called when a modifier is released and when a release matches no
+    pressed key. Keys without a character (modifiers, function keys, space)
+    are kept; a character key still held comes back with its next repeat.
+    """
+    pressed.difference_update([k for k in pressed if getattr(k, "char", None) is not None])
 
 
 def _run_callbacks(callbacks: list[Callable[[], None]], kind: str) -> None:

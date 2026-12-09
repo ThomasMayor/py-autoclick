@@ -7,6 +7,21 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed
+- **Shortcuts using a symbol could not be recorded** ("Unrecognized key:
+  exclam" for Shift+1). Keys that type a symbol or an accented letter are
+  now accepted: Shift+digit, `-`, `;`, `é`, `ö`, AZERTY's `&`. Since pynput
+  identifies keys differently on each system, the shortcut is saved the way
+  it reports them: `<shift>+!` on Linux and macOS, `<shift>+1` on Windows
+  (Shift+1, US layout).
+- **A shortcut on a Shift symbol could fire on Shift alone.** If Shift was
+  released before the other key, a later Shift press (typing a capital
+  letter, or pressing Ctrl+Shift+X for the emergency stop) triggered the
+  shortcut again, which could start or stop auto mode.
+- **On Linux, AltGr shortcuts were saved but never fired** (AltGr+E saved as
+  `€`, while pynput reports `e`). The capture now refuses them, as it already
+  refused most of them before.
+
 ## [0.5.0] — 2026-12-06
 
 ### Fixed
