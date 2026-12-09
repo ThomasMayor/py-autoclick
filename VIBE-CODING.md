@@ -20,32 +20,9 @@ seriously, with full notes.
 
 ## Who I am (and why this is the central caveat)
 
-I'm a Swiss full-stack web developer with **28 years of industry experience**.
-I started writing code in 1998 — Turbo Pascal and C — during a Swiss vocational
-informatics qualification. Microsoft and Java certifications in the early
-2000s. C# / VB.NET for about six years. Then PHP/JS, mobile (Angular/Ionic),
-Node.js, MongoDB. I've also taught Node.js, Express, MongoDB, and Docker
-workshops.
-
-For the last seven years I've been the **most senior developer, member of the
-board, and shareholder** (the equity earned over years of accumulated effort,
-not granted on day one) of a Swiss healthcare booking platform. The codebase
-is several hundred thousand lines of code across multiple services — a Rails
-monolith (Ruby + JS / ERB views) and a separate TypeScript / React
-application, plus Node.js services. I work day-to-day across the whole stack:
-Rails, TypeScript, Node, React. Beyond writing code, I'm responsible for
-technical strategy, operations, integrations (medical billing standards, SMS
-gateways, payment processors, patient records, third-party clinic software),
-schema design, security, and CI/CD. I do advanced technical support for our
-largest clients — clinics where downtime is expensive and where the
-integration surface with external systems is fragile — and I mentor and
-train new developers and support staff so they can become productive as fast
-as possible. On a typical business day the platform handles around twelve
-thousand newly created appointments and serves more than six thousand
-distinct end-users (patients), across roughly twenty-six hundred active
-practitioner and clinic agendas in any given month. Cumulatively it has
-processed close to twenty-four million appointments and stores records for
-some three and a half million end-users.
+I'm a Swiss web developer. I've been writing software for a living since
+1998, mostly on web stacks, and my day job is maintaining a large production
+application. So I know what it takes to ship reliable software.
 
 **Python? I've never seriously practised it before this project.** I can
 read it — modern Python isn't far from any other typed object-oriented
