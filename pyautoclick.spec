@@ -106,7 +106,7 @@ if sys.platform == "darwin":
         icon=icon_arg,
         bundle_identifier="com.thomasmayor.pyautoclick",
         info_plist={
-            "CFBundleShortVersionString": "0.5.0",
+            "CFBundleShortVersionString": "0.5.1",
             "NSHighResolutionCapable": "True",
             "NSAccessibilityUsageDescription": (
                 "PyAutoClick needs Accessibility permission to capture global "

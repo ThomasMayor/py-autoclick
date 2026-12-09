@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.5.1] — 2026-12-09
+
 ### Fixed
 - **Shortcuts using a symbol could not be recorded** ("Unrecognized key:
   exclam" for Shift+1). Keys that type a symbol or an accented letter are
