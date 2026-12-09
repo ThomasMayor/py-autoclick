@@ -1,5 +1,7 @@
 # py-autoclick
 
+![py-autoclick: hold-to-click and auto-click, driven by global shortcuts](https://raw.githubusercontent.com/ThomasMayor/py-autoclick/main/docs/banner.png)
+
 A desktop auto-clicker for Linux, Windows and macOS with a hold mode (clicks
 while a mouse button is held) and an auto mode (clicks at a configurable rate,
 optionally cycling through predefined screen positions). Both modes can be
@@ -16,7 +18,7 @@ validated where.
 - **Hold mode** — auto-clicks while a configurable mouse button (side button 8/9 where the platform reports it, middle, right) is held down. Click rate 1-200 cps, action button, timing jitter.
 - **Auto mode** — free-running clicker with configurable interval, click duration, jitter, optional click limit and optional position cycling.
 - **Multi-position cycling** — record a list of (x, y) screen positions and have auto mode rotate through them.
-- **Global hotkeys** — three configurable shortcuts (toggle auto, momentary auto, emergency stop) that work without window focus. Combinations are captured interactively.
+- **Global hotkeys** — three configurable shortcuts (toggle auto, momentary auto, emergency stop) that work without window focus (on Wayland, only in part: see [Linux: X11 vs Wayland](#linux-x11-vs-wayland)). Combinations are captured interactively.
 - **Emergency stop** — see [Safety](#safety): any button the app holds is released at once, whatever the configured durations.
 - **Internationalization** — UI in 11 languages (English, French, Spanish, Portuguese, German, Italian, Russian, Chinese, Japanese, Arabic, Hebrew) with a mirrored right-to-left layout for Arabic and Hebrew; system language auto-detected on first launch, switchable at runtime.
 - **Themes** — dark and light variants via [sv-ttk](https://github.com/rdbende/Sun-Valley-ttk-theme), togglable from the status bar.
@@ -67,7 +69,7 @@ Release](https://github.com/ThomasMayor/py-autoclick/releases/latest):
 | Windows x86_64 | `pyautoclick-windows-x86_64.exe` | Double-click. SmartScreen may warn (the binary is unsigned): "More info → Run anyway". |
 | macOS arm64 | `pyautoclick-macos-arm64.zip` | Unzip, drag `PyAutoClick.app` into `/Applications`. The app is unsigned: on first launch macOS refuses to open it; go to **System Settings → Privacy & Security** and click **Open Anyway** (older macOS: right-click → Open). Then grant the permissions described in [macOS](#macos). |
 
-On Wayland, global shortcuts do not work: see [Linux: X11 vs Wayland](#linux-x11-vs-wayland).
+On Wayland, global shortcuts work only in part (on KDE Plasma, by its default settings, those using Ctrl, Alt, Meta or an F key): see [Linux: X11 vs Wayland](#linux-x11-vs-wayland).
 
 ### From PyPI
 
@@ -141,7 +143,7 @@ delete the directory above and any `.desktop` file you created.
 | Platform | Status | Notes |
 |---|---|---|
 | Linux X11 | ✅ **Reference platform** | All features; used daily by the author. |
-| Linux Wayland | ⚠️ Partial | No global keyboard shortcuts; see below. |
+| Linux Wayland | ⚠️ Partial | KDE Plasma: global shortcuts reported working by a user; by KWin's defaults, only those using Ctrl, Alt, Meta or an F key. Other desktops untested. See below. |
 | Windows 10 / 11 | ⚠️ Not validated on real hardware | Starts since 0.5.0 (checked on CI runners); no earlier version did (see CHANGELOG). Reports welcome. |
 | macOS (arm64) | ⚠️ Not validated on real hardware | Starts since 0.5.0 (checked on CI runners); no earlier version did. Needs two permissions; no side-button trigger. |
 
@@ -150,21 +152,35 @@ delete the directory above and any `.desktop` file you created.
 On **Linux X11**: global mouse trigger, global keyboard shortcuts and live
 mouse-event capture in the Test tab all work without configuration.
 
-Under **Wayland**, the security model blocks global input capture. The app
-detects the session type at startup and shows a warning banner in the
-*Shortcuts* tab:
+Under **Wayland**, an app cannot read the input meant for other apps.
+py-autoclick runs as an X11 app through XWayland, so what it receives while
+a native Wayland window has focus depends on the desktop. The app detects the
+session type at startup and shows a warning banner in the *Shortcuts* tab.
 
 | Feature | Status under Wayland |
 |---|---|
 | Hold-mode mouse trigger | Partial — only while an X11 / XWayland window is focused |
-| Global keyboard shortcuts (toggle / panic / momentary) | **Not supported** |
+| Global keyboard shortcuts (toggle / panic / momentary) | **KDE Plasma**: reported working by a user with the default shortcuts (`Ctrl+Shift+E`). By KWin's default settings, shortcuts using Ctrl, Alt, Meta or an F key work in every app, others only while an X11 window is focused (see below). **Other desktops** (GNOME, Sway, …): not tested; expect them to fire only while an X11 window is focused |
 | Auto mode (timer-driven clicks) | Works |
-| Emergency stop | `Esc` while the app window has focus, or the *Enable auto mode* checkbox |
+| Emergency stop | On KDE Plasma, the panic shortcut should work in every app (default `Ctrl+Shift+X`; not tested). Everywhere: `Esc` while the app window has focus, or the *Enable auto mode* checkbox |
 | Starting auto mode from the window | Starts once the pointer leaves the window, or after 3 s at most: XWayland stops tracking the pointer over native Wayland windows, so move it away within 3 s |
 | Test tab live mouse display | Partial (XWayland windows only) |
 
-For full shortcut support, log in to an X11 session ("GNOME on Xorg",
-"Plasma X11"), or drive auto mode from the checkbox in the Auto tab.
+**KDE Plasma.** By default, KWin passes to X11 apps the keys typed in other
+apps only while Ctrl, Alt or Meta is held, plus keys that type no character
+(F1–F24, Esc, arrows, modifiers). So `Ctrl+Shift+1` or `F9` work everywhere,
+while `Shift+1` alone fires only while an X11 window has focus. To lift the
+limit, search System Settings for *Legacy X11 App Support* and allow all
+keys; every X11 app can then read everything you type. Mouse buttons are not
+passed by default either (KWin has a separate setting for them, not tested
+with py-autoclick). Global shortcuts on KDE Plasma were reported working by
+[@xad0x](https://github.com/xad0x) in
+[#1](https://github.com/ThomasMayor/py-autoclick/issues/1); the rest of this
+paragraph follows KWin's default settings (`XwaylandEavesdrops=Combinations`
+in its source) and has not been tested here.
+
+For full shortcut support on any desktop, log in to an X11 session ("GNOME on
+Xorg", "Plasma X11"), or drive auto mode from the checkbox in the Auto tab.
 
 **Arabic and Hebrew on Linux**: Tk on X11 has no bidirectional text support,
 so these languages render reversed. They are not selected automatically on
@@ -303,7 +319,7 @@ The output is honest about its origin: most of the code was *generated* through 
 - **Real-hardware validation**: only Linux X11 is used daily. Windows and macOS are checked in CI and by launching the binaries on CI runners, not on physical machines with real mice.
 - **Translation quality**: 9 of the 11 languages were machine-generated (`_meta.machine_translated: true` in each JSON). Native speaker contributions welcome.
 - **Plural rules**: simplified to `one`/`other` even for languages with richer rules (Russian, Arabic, Hebrew).
-- **Wayland**: no global keyboard shortcuts — see above.
+- **Wayland**: global keyboard shortcuts work only in part (KDE Plasma: reported working; by its default settings, only those using Ctrl, Alt, Meta or an F key; other desktops untested) — see above.
 - **Positions outside the screen**: a saved position beyond the current screen (monitor unplugged, resolution changed) is clamped by the display server to the nearest edge; the app cannot detect it on every platform.
 
 ## License

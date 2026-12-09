@@ -7,6 +7,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed
+- **The README and the in-app warning said global shortcuts never work on
+  Wayland.** They work on KDE Plasma (reported by
+  [@xad0x](https://github.com/xad0x) in
+  [#1](https://github.com/ThomasMayor/py-autoclick/issues/1)). By KWin's
+  default settings (read in its source, not tested here), those that use
+  Ctrl, Alt, Meta or an F key work in every app, others only while an X11
+  window has focus. Other Wayland desktops remain untested.
+
 ## [0.5.1] — 2026-12-09
 
 ### Fixed

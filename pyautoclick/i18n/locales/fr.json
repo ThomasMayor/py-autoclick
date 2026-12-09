@@ -57,7 +57,7 @@
   "notify_enable": "Afficher une notification système au start/stop",
   "notify_tip": "Utilise notify-send (Linux). Silencieux si non installé.",
   "invalid_combos": "Combinaisons invalides : {x}",
-  "caveat_wayland_hotkeys": "Wayland bloque les raccourcis clavier globaux pour des raisons de sécurité. Les raccourcis ne fonctionneront pas quand une autre app est focus. Bascule sur une session X11 pour la fonctionnalité complète.",
+  "caveat_wayland_hotkeys": "Wayland limite les raccourcis globaux. Sur KDE Plasma, par défaut, les raccourcis qui utilisent Ctrl, Alt, Meta ou une touche F marchent dans toutes les applis ; les autres seulement quand une fenêtre X11 a le focus. Les autres bureaux Wayland ne sont pas testés. Une session X11 prend en charge tous les raccourcis.",
   "caveat_macos_accessibility": "macOS exige la permission Accessibilité pour la capture globale. Accorde-la dans Réglages Système → Confidentialité & Sécurité → Accessibilité, puis relance l'app.",
   "caveat_unknown_display": "Serveur d'affichage inconnu. Les raccourcis globaux peuvent ne pas fonctionner.",
   "label_language": "Langue :",

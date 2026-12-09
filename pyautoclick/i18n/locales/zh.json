@@ -59,7 +59,7 @@
   "notify_enable": "启动/停止时显示系统通知",
   "notify_tip": "使用 notify-send (Linux)。未安装时静默。",
   "invalid_combos": "无效组合: {x}",
-  "caveat_wayland_hotkeys": "出于安全考虑,Wayland 阻止全局键盘快捷键。其他应用获得焦点时,快捷键将不会触发。请切换到 X11 会话以获得完整功能。",
+  "caveat_wayland_hotkeys": "Wayland 会限制全局快捷键。在 KDE Plasma 默认设置下,使用 Ctrl、Alt、Meta 或 F 键的快捷键在所有应用中都有效;其他快捷键仅在 X11 窗口获得焦点时有效。其他 Wayland 桌面尚未测试。X11 会话支持所有快捷键。",
   "caveat_macos_accessibility": "macOS 需要「辅助使用」权限才能进行全局输入捕获。请在「系统设置 → 隐私与安全性 → 辅助使用」中授予权限,然后重启应用。",
   "caveat_unknown_display": "未知的显示服务器。全局快捷键可能无法工作。",
   "label_language": "语言:",

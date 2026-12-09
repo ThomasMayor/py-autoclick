@@ -58,7 +58,7 @@
   "notify_enable": "System-Benachrichtigung bei Start/Stopp anzeigen",
   "notify_tip": "Verwendet notify-send (Linux). Stumm, wenn nicht installiert.",
   "invalid_combos": "Ungültige Kombinationen: {x}",
-  "caveat_wayland_hotkeys": "Wayland blockiert globale Tastaturkürzel aus Sicherheitsgründen. Kürzel werden nicht ausgelöst, wenn andere Apps fokussiert sind. Wechsle in eine X11-Sitzung für volle Funktionalität.",
+  "caveat_wayland_hotkeys": "Wayland schränkt globale Tastenkürzel ein. Unter KDE Plasma funktionieren standardmäßig Kürzel mit Strg, Alt, Meta oder einer F-Taste in allen Apps; andere nur, wenn ein X11-Fenster den Fokus hat. Andere Wayland-Desktops sind ungetestet. Eine X11-Sitzung unterstützt alle Kürzel.",
   "caveat_macos_accessibility": "macOS verlangt Bedienungshilfen-Berechtigung für globale Eingabe. Erteile sie unter Systemeinstellungen → Datenschutz & Sicherheit → Bedienungshilfen und starte die App neu.",
   "caveat_unknown_display": "Unbekannter Display-Server. Globale Kürzel funktionieren möglicherweise nicht.",
   "label_language": "Sprache:",

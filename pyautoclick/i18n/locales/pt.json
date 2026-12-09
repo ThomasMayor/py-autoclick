@@ -58,7 +58,7 @@
   "notify_enable": "Mostrar notificação do sistema ao iniciar/parar",
   "notify_tip": "Usa notify-send (Linux). Silencioso se não instalado.",
   "invalid_combos": "Combinações inválidas: {x}",
-  "caveat_wayland_hotkeys": "O Wayland bloqueia atalhos de teclado globais por segurança. Os atalhos não disparam quando outra app tem o foco. Mude para uma sessão X11 para funcionalidade completa.",
+  "caveat_wayland_hotkeys": "O Wayland limita os atalhos globais. No KDE Plasma, por padrão, os atalhos que usam Ctrl, Alt, Meta ou uma tecla F funcionam em todas as apps; os outros só quando uma janela X11 tem o foco. Os outros ambientes Wayland não foram testados. Uma sessão X11 suporta todos os atalhos.",
   "caveat_macos_accessibility": "O macOS exige permissão de Acessibilidade para captura global. Concede-a em Definições do Sistema → Privacidade e Segurança → Acessibilidade e reinicia a app.",
   "caveat_unknown_display": "Servidor gráfico desconhecido. Os atalhos globais podem não funcionar.",
   "label_language": "Idioma:",

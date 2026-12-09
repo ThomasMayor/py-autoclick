@@ -57,7 +57,7 @@
   "notify_enable": "Show system notification on start/stop",
   "notify_tip": "Uses notify-send (Linux). Silent if not installed.",
   "invalid_combos": "Invalid combinations: {x}",
-  "caveat_wayland_hotkeys": "Wayland blocks global keyboard hotkeys for security reasons. Shortcuts will not fire when other apps are focused. Switch to an X11 session for full functionality.",
+  "caveat_wayland_hotkeys": "Wayland limits global shortcuts. On KDE Plasma, by default, shortcuts that use Ctrl, Alt, Meta or an F key work in every app; others only while an X11 window has focus. Other Wayland desktops are untested. An X11 session supports every shortcut.",
   "caveat_macos_accessibility": "macOS requires Accessibility permission for global input. Grant it under System Settings → Privacy & Security → Accessibility, then restart the app.",
   "caveat_unknown_display": "Unknown display server. Global hotkeys may not work.",
   "label_language": "Language:",

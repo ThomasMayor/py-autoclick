@@ -58,7 +58,7 @@
   "notify_enable": "Mostra notifica di sistema all'avvio/arresto",
   "notify_tip": "Usa notify-send (Linux). Silenzioso se non installato.",
   "invalid_combos": "Combinazioni non valide: {x}",
-  "caveat_wayland_hotkeys": "Wayland blocca le scorciatoie da tastiera globali per sicurezza. Le scorciatoie non scattano quando un'altra app è in primo piano. Passa a una sessione X11 per la funzionalità completa.",
+  "caveat_wayland_hotkeys": "Wayland limita le scorciatoie globali. Su KDE Plasma, per impostazione predefinita, le scorciatoie che usano Ctrl, Alt, Meta o un tasto F funzionano in tutte le app; le altre solo quando una finestra X11 è in primo piano. Gli altri desktop Wayland non sono testati. Una sessione X11 supporta tutte le scorciatoie.",
   "caveat_macos_accessibility": "macOS richiede il permesso Accessibilità per la cattura globale. Concedilo in Impostazioni di Sistema → Privacy e Sicurezza → Accessibilità, poi riavvia l'app.",
   "caveat_unknown_display": "Server grafico sconosciuto. Le scorciatoie globali potrebbero non funzionare.",
   "label_language": "Lingua:",
