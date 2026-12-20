@@ -12,6 +12,5 @@ from typing import Final
 PROJECT_URL: Final = "https://github.com/ThomasMayor/py-autoclick"
 
 AUTHOR_NAME: Final = "Thomas Mayor"
-AUTHOR_EMAIL: Final = "thomas.mayor.ge@gmail.com"
 AUTHOR_GITHUB_URL: Final = "https://github.com/ThomasMayor"
 AUTHOR_LINKEDIN_URL: Final = "https://www.linkedin.com/in/thomasmayor/"

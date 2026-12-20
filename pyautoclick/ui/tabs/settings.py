@@ -29,6 +29,7 @@ class SettingsTab(BaseTab):
             row=0,
             column=L,
             sticky=SL,
+            padx=self.label_padx,
             pady=8,
         )
         lang_labels = [LANG_LABELS[c] for c in LANGUAGES]
@@ -37,6 +38,8 @@ class SettingsTab(BaseTab):
             self,
             textvariable=self.lang_var,
             values=lang_labels,
+            height=len(lang_labels),
+            justify=self.justify,
             state="readonly",
         )
         cb_lang.grid(row=0, column=C, sticky="ew", pady=8)

@@ -15,7 +15,6 @@ import pytest
 
 import pyautoclick
 from pyautoclick.project_info import (
-    AUTHOR_EMAIL,
     AUTHOR_GITHUB_URL,
     AUTHOR_LINKEDIN_URL,
     AUTHOR_NAME,
@@ -53,14 +52,14 @@ def test_project_url_matches_pyproject(pyproject):
 
 
 def test_author_matches_pyproject(pyproject):
-    authors = [(a.get("name"), a.get("email")) for a in pyproject["authors"]]
-
-    assert (AUTHOR_NAME, AUTHOR_EMAIL) in authors, "author name/email drifted from pyproject"
+    assert pyproject["authors"] == [{"name": AUTHOR_NAME}], (
+        "the author is published by name only, without an e-mail address"
+    )
 
 
 @pytest.mark.parametrize(
     "url",
-    [PROJECT_URL, AUTHOR_GITHUB_URL, AUTHOR_LINKEDIN_URL, f"mailto:{AUTHOR_EMAIL}"],
+    [PROJECT_URL, AUTHOR_GITHUB_URL, AUTHOR_LINKEDIN_URL],
 )
 def test_about_links_are_openable(url):
     assert is_openable(url), f"About tab link {url!r} would be refused by open_url"

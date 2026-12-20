@@ -7,7 +7,27 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.5.2] — 2026-12-20
+
 ### Fixed
+- **Recording a shortcut that was already active ran it.** Pressing
+  Ctrl+Shift+E to record it again started auto mode, which really clicked.
+  The shortcuts are now silent while the capture dialog is open, except the
+  emergency stop. The dialog closes when the key is released, so a key still
+  held cannot fire the shortcut it was just assigned to.
+- **The capture dialog showed the modifiers one key late** ("In progress: +…"
+  with Ctrl held). It now follows the keys held, and returns to the prompt
+  when they are released.
+- **The links of the About tab had the color of plain text.** They are blue
+  again in both themes.
+- **The longest label of a tab touched its field.** Labels and fields are now
+  separated in every language.
+- **Right-to-left layout** (Arabic, Hebrew): the tabs, the content of the fields
+  and the buttons of the Shortcuts and Positions tabs are now mirrored too, and the shortcuts
+  no longer touch the theme button. On Linux, Tk still renders the words
+  reversed.
+- The language list shows the 11 languages without scrolling.
+- French: "Hotkeys", "Toggle", "start/stop" and similar words are now in French.
 - **The README and the in-app warning said global shortcuts never work on
   Wayland.** They work on KDE Plasma (reported by
   [@xad0x](https://github.com/xad0x) in
@@ -15,6 +35,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   default settings (read in its source, not tested here), those that use
   Ctrl, Alt, Meta or an F key work in every app, others only while an X11
   window has focus. Other Wayland desktops remain untested.
+
+### Removed
+- The author's e-mail address, from the About tab and the package metadata.
 
 ## [0.5.1] — 2026-12-09
 

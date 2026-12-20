@@ -42,6 +42,7 @@ class HotkeysTab(BaseTab):
                 row=r,
                 column=L,
                 sticky=SL,
+                padx=self.label_padx,
                 pady=8,
             )
             entry = HotkeyEntry(
@@ -49,6 +50,8 @@ class HotkeysTab(BaseTab):
                 getattr(self.settings, cfg_attr),
                 lambda combo, k=cfg_attr: self._on_hotkey_change(k, combo),
                 t_func=t,
+                set_capturing=self.ctx.set_capturing,
+                rtl=self.is_rtl,
             )
             entry.grid(row=r, column=C, sticky="ew", pady=8)
             Tooltip(entry.entry, t(tip_key))

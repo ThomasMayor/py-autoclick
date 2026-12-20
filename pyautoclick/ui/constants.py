@@ -18,8 +18,11 @@ WINDOW_MIN_SIZE = (880, 400)
 TAB_PADDING = 20  # ttk.Frame padding inside each tab
 ROW_PADY = 8  # vertical spacing between form rows
 SECTION_PADY = 12  # extra vertical space before a new section
+LABEL_GAP = 8  # between a label column and its fields
 NOTEBOOK_PADX = 14
 NOTEBOOK_PADY_TOP = 14
+NOTEBOOK_STYLE = "TNotebook"
+RTL_NOTEBOOK_STYLE = "Rtl.TNotebook"  # tabs aligned on the right edge
 STATUS_BAR_PADDING = (14, 8)
 
 # ---- Tooltip ----
@@ -36,6 +39,11 @@ THEME_BUTTON_WIDTH = 3
 # ---- Capture-hotkey dialog ----
 CAPTURE_DIALOG_GEOMETRY = "340x130"
 CAPTURE_DIALOG_PADDING = (10, 10)
+# The dialog closes once the recorded key is up. A release followed by a press
+# within the grace period is X11 auto-repeat of a held key.
+CAPTURE_RELEASE_GRACE_MS = 50
+# Some releases never arrive (macOS with Command). Longer than usual repeat delays.
+CAPTURE_RELEASE_TIMEOUT_MS = 2500
 
 # ---- Activity indicators ----
 TITLE_ACTIVE_FORMAT = "● {status} — {app}"  # window title while clicking

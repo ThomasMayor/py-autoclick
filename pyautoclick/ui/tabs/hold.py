@@ -47,13 +47,17 @@ class HoldTab(BaseTab):
 
         # Trigger: only the buttons this pynput backend can report
         ttk.Label(self, text=t("label_trigger"), anchor=self.anchor_label).grid(
-            row=1, column=L, sticky=SL, pady=ROW_PADY
+            row=1, column=L, sticky=SL, padx=self.label_padx, pady=ROW_PADY
         )
         self.trigger_var = tk.StringVar(
             value=t(f"trigger_{effective_trigger(s.trigger, s.action, s.auto_action)}")
         )
         self._trigger_cb = ttk.Combobox(
-            self, textvariable=self.trigger_var, state="readonly", postcommand=self._refresh_choices
+            self,
+            textvariable=self.trigger_var,
+            state="readonly",
+            justify=self.justify,
+            postcommand=self._refresh_choices,
         )
         self._trigger_cb.grid(row=1, column=C, sticky="ew", pady=ROW_PADY)
         self._trigger_cb.bind("<<ComboboxSelected>>", self._on_trigger_change)
@@ -61,11 +65,15 @@ class HoldTab(BaseTab):
 
         # Action
         ttk.Label(self, text=t("label_action"), anchor=self.anchor_label).grid(
-            row=2, column=L, sticky=SL, pady=ROW_PADY
+            row=2, column=L, sticky=SL, padx=self.label_padx, pady=ROW_PADY
         )
         self.action_var = tk.StringVar(value=t(f"action_{s.action}"))
         self._action_cb = ttk.Combobox(
-            self, textvariable=self.action_var, state="readonly", postcommand=self._refresh_choices
+            self,
+            textvariable=self.action_var,
+            state="readonly",
+            justify=self.justify,
+            postcommand=self._refresh_choices,
         )
         self._action_cb.grid(row=2, column=C, sticky="ew", pady=ROW_PADY)
         self._action_cb.bind("<<ComboboxSelected>>", self._on_action_change)
@@ -74,7 +82,7 @@ class HoldTab(BaseTab):
 
         # CPS (slider up to CPS_SLIDER_MAX + spinbox up to limits.CPS.hi)
         ttk.Label(self, text=t("label_cps"), anchor=self.anchor_label).grid(
-            row=3, column=L, sticky=SL, pady=ROW_PADY
+            row=3, column=L, sticky=SL, padx=self.label_padx, pady=ROW_PADY
         )
         cps_frame = ttk.Frame(self)
         cps_frame.grid(row=3, column=C, sticky="ew", pady=ROW_PADY)
@@ -85,9 +93,10 @@ class HoldTab(BaseTab):
             to=limits.CPS.hi,
             width=CPS_SPINBOX_WIDTH,
             textvariable=self.cps_var,
+            justify=self.justify,
             command=self._on_cps_spin,
         )
-        sp_cps.pack(side=self.side("right"), padx=(6, 0))
+        sp_cps.pack(side=self.side("right"), padx=(0, 6) if self.is_rtl else (6, 0))
         sp_cps.bind("<FocusOut>", lambda _e: self._on_cps_spin())
         sp_cps.bind("<Return>", lambda _e: self._on_cps_spin())
         self._cps_scale = ttk.Scale(
@@ -103,7 +112,7 @@ class HoldTab(BaseTab):
 
         # Jitter
         ttk.Label(self, text=t("label_jitter"), anchor=self.anchor_label).grid(
-            row=4, column=L, sticky=SL, pady=ROW_PADY
+            row=4, column=L, sticky=SL, padx=self.label_padx, pady=ROW_PADY
         )
         self.hold_jitter_var = tk.IntVar(value=s.hold_jitter_ms)
         sp_j = ttk.Spinbox(
@@ -112,6 +121,7 @@ class HoldTab(BaseTab):
             to=limits.HOLD_JITTER_MS.hi,
             increment=HOLD_JITTER_STEP_MS,
             textvariable=self.hold_jitter_var,
+            justify=self.justify,
             command=self._on_hold_jitter,
         )
         sp_j.grid(row=4, column=C, sticky="ew", pady=ROW_PADY)

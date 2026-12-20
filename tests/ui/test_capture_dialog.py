@@ -23,6 +23,7 @@ import pytest
 
 from pyautoclick.ui.widgets.capture_dialog import (
     _unmodified_char_win32,
+    held_modifiers,
     key_token,
     modifiers_from_state,
 )
@@ -50,6 +51,27 @@ def test_modifiers_follow_the_windowing_system(ws, state, expected) -> None:
 def test_numlock_on_windows_does_not_add_alt() -> None:
     """With NumLock on, Ctrl+Shift+X used to be saved as Ctrl+Shift+Alt+X."""
     assert "<alt>" not in modifiers_from_state(CTRL | SHIFT | MOD1, "win32"), "NumLock is not Alt"
+
+
+@pytest.mark.parametrize(
+    ("ws", "keysym", "state", "pressed", "expected"),
+    [
+        ("x11", "Control_L", 0, True, ["<ctrl>"]),  # used to show nothing
+        ("x11", "Shift_L", CTRL, True, ["<ctrl>", "<shift>"]),
+        ("x11", "Control_R", SHIFT, True, ["<ctrl>", "<shift>"]),
+        ("x11", "Shift_L", CTRL | SHIFT, False, ["<ctrl>"]),
+        ("x11", "Control_L", CTRL, False, []),
+        ("x11", "Meta_L", SHIFT, True, ["<shift>", "<alt>"]),  # Shift+Alt on X11
+        ("x11", "Super_L", 0, True, ["<cmd>"]),
+        ("aqua", "Meta_L", 0, True, ["<cmd>"]),  # Command
+        ("win32", "Super_L", 0, True, []),  # never part of a combo recorded on Windows
+    ],
+)
+def test_held_modifiers_include_the_key_of_the_event(ws, keysym, state, pressed, expected) -> None:
+    """Tk's event.state is the state before the event."""
+    held = held_modifiers(keysym, state, ws, pressed=pressed)
+
+    assert held == expected, f"{ws}: {keysym} {'pressed' if pressed else 'released'}"
 
 
 ALTGR, GROUP2 = 0x80, 0x2000

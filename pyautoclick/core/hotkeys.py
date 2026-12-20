@@ -14,9 +14,10 @@ logger = logging.getLogger(__name__)
 class HotkeyManager:
     """One keyboard listener dispatching to several bindings.
 
-    Each binding is a dict ``{combo, mode, on_press, on_release?}`` where
-    ``mode`` is ``"toggle"`` (callback once when all keys pressed) or
-    ``"momentary"`` (callbacks at full-press and full-release).
+    Each binding is a dict ``{combo, mode, on_press, on_release?, always?}``
+    where ``mode`` is ``"toggle"`` (callback once when all keys pressed) or
+    ``"momentary"`` (callbacks at full-press and full-release). ``always``
+    exempts the binding from :meth:`set_suspended` (emergency stop).
 
     Callbacks run on the listener thread *after* ``_lock`` is released: a
     callback that waits for the Tk main thread (``root.after`` from a worker
@@ -27,7 +28,17 @@ class HotkeyManager:
         self.listener: keyboard.Listener | None = None
         self.bindings: list[dict] = []
         self.pressed: set[object] = set()
+        self._suspended = False
         self._lock = threading.Lock()
+
+    def set_suspended(self, on: bool) -> None:
+        """Silence the bindings (except ``always`` ones) while a combo is recorded.
+
+        Presses are still tracked: a combo pressed meanwhile stays silent until
+        it is released, so a key held across the resume cannot fire.
+        """
+        with self._lock:
+            self._suspended = on
 
     def configure(self, specs: list[dict]) -> list[str]:
         """(Re)configure the listener with the given bindings.
@@ -54,7 +65,9 @@ class HotkeyManager:
                     "mode": spec["mode"],
                     "on_press": spec.get("on_press"),
                     "on_release": spec.get("on_release"),
+                    "always": bool(spec.get("always")),
                     "active": False,
+                    "muted": False,
                 }
             )
         with self._lock:
@@ -93,7 +106,8 @@ class HotkeyManager:
             for b in self.bindings:
                 if not b["active"] and b["keys"].issubset(self.pressed):
                     b["active"] = True
-                    if b["on_press"]:
+                    b["muted"] = self._suspended and not b["always"]
+                    if b["on_press"] and not b["muted"]:
                         due.append(b["on_press"])
         _run_callbacks(due, "on_press")
 
@@ -108,7 +122,7 @@ class HotkeyManager:
             for b in self.bindings:
                 if b["active"] and not b["keys"].issubset(self.pressed):
                     b["active"] = False
-                    if b["mode"] == "momentary" and b["on_release"]:
+                    if b["mode"] == "momentary" and b["on_release"] and not b["muted"]:
                         due.append(b["on_release"])
         _run_callbacks(due, "on_release")
 

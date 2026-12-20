@@ -54,7 +54,7 @@ class StatusBar(ttk.Frame):
 
         ttk.Label(self, textvariable=self.hotkey_status_var, foreground=MUTED_GRAY).pack(
             side=_flip("right", self._rtl),
-            padx=(0, STATUS_BAR_HOTKEY_GAP),
+            padx=(STATUS_BAR_HOTKEY_GAP, 0) if self._rtl else (0, STATUS_BAR_HOTKEY_GAP),
         )
 
     def update_theme_icon(self) -> None:

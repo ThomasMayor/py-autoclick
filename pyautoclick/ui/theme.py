@@ -15,7 +15,12 @@ from pyautoclick.ui.colors import (
     LINK_FG_LIGHT,
     SELECTION_FG,
 )
-from pyautoclick.ui.constants import LINK_FOCUS_STYLE, LINK_STYLE, TOPMOST_FLASH_MS
+from pyautoclick.ui.constants import (
+    LINK_FOCUS_STYLE,
+    LINK_STYLE,
+    RTL_NOTEBOOK_STYLE,
+    TOPMOST_FLASH_MS,
+)
 
 
 def apply_theme(name: str) -> None:
@@ -34,6 +39,7 @@ def apply_theme(name: str) -> None:
         except tk.TclError:
             pass
     _style_links(dark)
+    ttk.Style().configure(RTL_NOTEBOOK_STYLE, tabposition="ne")
 
 
 def _style_links(dark: bool) -> None:

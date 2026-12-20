@@ -1,0 +1,2 @@
+# Only for tools/showcase; never a dependency of the app.
+pillow>=9.0,<14

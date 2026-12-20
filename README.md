@@ -25,7 +25,7 @@ validated where.
 - **Single instance** — a second launch brings the existing window to the foreground (Unix socket on Linux/macOS, loopback TCP on Windows) instead of starting a duplicate.
 - **Desktop notifications** — optional, for start/stop/limit/panic/error events (`notify-send` on Linux, `osascript` on macOS, BurntToast on Windows).
 - **Test panel** — live display of the last mouse event seen, useful for identifying side-button identifiers on a new mouse.
-- **About tab** — app version, license, project link, author contact links, and a Python/OS line to paste into bug reports.
+- **About tab** — app version, license, project and author links, and a Python/OS line to paste into bug reports.
 
 ## Safety
 

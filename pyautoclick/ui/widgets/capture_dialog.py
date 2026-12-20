@@ -15,7 +15,12 @@ from collections.abc import Callable
 from tkinter import ttk
 from typing import Protocol
 
-from pyautoclick.ui.constants import CAPTURE_DIALOG_GEOMETRY, CAPTURE_DIALOG_PADDING
+from pyautoclick.ui.constants import (
+    CAPTURE_DIALOG_GEOMETRY,
+    CAPTURE_DIALOG_PADDING,
+    CAPTURE_RELEASE_GRACE_MS,
+    CAPTURE_RELEASE_TIMEOUT_MS,
+)
 
 # Mapping tk keysym -> pynput token
 _KEYSYM_MAP = {
@@ -70,6 +75,26 @@ def modifiers_from_state(state: int, windowing_system: str) -> list[str]:
     """pynput modifier tokens held according to a Tk ``event.state``."""
     bits = _MODIFIER_BITS.get(windowing_system, _MODIFIER_BITS["x11"])
     return [token for mask, token in bits if state & mask]
+
+
+def held_modifiers(keysym: str, state: int, windowing_system: str, *, pressed: bool) -> list[str]:
+    """Modifier tokens held once the press or release of ``keysym`` is done.
+
+    Tk's ``event.state`` is the state *before* the event: without the key
+    itself, pressing Ctrl alone would show no modifier.
+    """
+    held = set(modifiers_from_state(state, windowing_system))
+    token = {
+        "Control": "<ctrl>",
+        "Shift": "<shift>",
+        "Alt": "<alt>",
+        "Super": "<cmd>",
+        "Meta": "<cmd>" if windowing_system == "aqua" else "<alt>",
+    }.get(keysym.removesuffix("_L").removesuffix("_R"))
+    if token:
+        (held.add if pressed else held.discard)(token)
+    bits = _MODIFIER_BITS.get(windowing_system, _MODIFIER_BITS["x11"])
+    return [t for _mask, t in bits if t in held]
 
 
 class KeyEvent(Protocol):
@@ -200,46 +225,115 @@ def key_token(
 
 
 def capture_hotkey_dialog(
-    parent, on_done, *, title: str, prompt: str, in_progress_tpl: str, unknown_tpl: str
+    parent: tk.Tk | tk.Toplevel,
+    on_done: Callable[[str | None], None],
+    *,
+    title: str,
+    prompt: str,
+    in_progress_tpl: str,
+    unknown_tpl: str,
 ) -> None:
-    """Open a modal dialog. Calls ``on_done(combo_str | None)`` when finished."""
-    win = tk.Toplevel(parent)
-    win.title(title)
-    win.geometry(CAPTURE_DIALOG_GEOMETRY)
-    win.resizable(False, False)
-    win.transient(parent)
-    win.grab_set()
-
-    label = ttk.Label(win, text=prompt, anchor="center", font=("", 10), justify="center")
-    label.pack(
-        fill="both", expand=True, padx=CAPTURE_DIALOG_PADDING[0], pady=CAPTURE_DIALOG_PADDING[1]
+    """Open a modal dialog. Calls ``on_done(combo_str | None)`` once, when it closes."""
+    _CaptureDialog(
+        parent,
+        on_done,
+        title=title,
+        prompt=prompt,
+        in_progress_tpl=in_progress_tpl,
+        unknown_tpl=unknown_tpl,
     )
 
-    state = {"done": False}
-    windowing_system = str(win.tk.call("tk", "windowingsystem"))
 
-    def finish(combo):
-        if state["done"]:
-            return
-        state["done"] = True
-        win.destroy()
-        on_done(combo)
+class _CaptureDialog:
+    """A recorded combo is reported after its key is released: applied earlier,
+    the new shortcut would fire on the auto-repeat of the key still held."""
 
-    def on_key(event):
-        keysym = event.keysym
-        if keysym == "Escape":
-            finish(None)
-            return
-        mods = modifiers_from_state(event.state, windowing_system)
-        if keysym in _MODIFIER_KEYSYMS:
-            label.config(text=in_progress_tpl.format(x="+".join(mods)))
-            return
-        token = key_token(event, windowing_system)
-        if token is None:
-            label.config(text=unknown_tpl.format(x=keysym))
-            return
-        finish("+".join([*mods, token]))
+    def __init__(
+        self,
+        parent: tk.Tk | tk.Toplevel,
+        on_done: Callable[[str | None], None],
+        *,
+        title: str,
+        prompt: str,
+        in_progress_tpl: str,
+        unknown_tpl: str,
+    ) -> None:
+        self._on_done = on_done
+        self._prompt = prompt
+        self._in_progress_tpl = in_progress_tpl
+        self._unknown_tpl = unknown_tpl
+        self._done = False
+        self._recorded: str | None = None
+        self._recorded_keycode = 0
+        self._closing: str | None = None  # id of the pending close
 
-    win.bind("<Key>", on_key)
-    win.protocol("WM_DELETE_WINDOW", lambda: finish(None))
-    win.focus_force()
+        self._win = win = tk.Toplevel(parent)
+        win.title(title)
+        win.geometry(CAPTURE_DIALOG_GEOMETRY)
+        win.resizable(False, False)
+        win.transient(parent)
+        win.grab_set()
+        self._windowing_system = str(win.tk.call("tk", "windowingsystem"))
+
+        self._label = ttk.Label(win, text=prompt, anchor="center", font=("", 10), justify="center")
+        self._label.pack(
+            fill="both",
+            expand=True,
+            padx=CAPTURE_DIALOG_PADDING[0],
+            pady=CAPTURE_DIALOG_PADDING[1],
+        )
+
+        win.bind("<KeyPress>", self._on_press)
+        win.bind("<KeyRelease>", self._on_release)
+        win.bind("<Destroy>", self._on_destroy)
+        win.protocol("WM_DELETE_WINDOW", lambda: self._finish(None))
+        win.focus_force()
+
+    def _finish(self, combo: str | None) -> None:
+        if self._done:
+            return
+        self._done = True
+        if self._closing is not None:
+            self._win.after_cancel(self._closing)
+        self._win.destroy()
+        self._on_done(combo)
+
+    def _close_in(self, delay_ms: int) -> None:
+        if self._closing is not None:
+            self._win.after_cancel(self._closing)
+        self._closing = self._win.after(delay_ms, lambda: self._finish(self._recorded))
+
+    def _show_held(self, event: tk.Event, *, pressed: bool) -> None:
+        mods = held_modifiers(
+            event.keysym, int(event.state), self._windowing_system, pressed=pressed
+        )
+        held = self._in_progress_tpl.format(x="+".join(mods))
+        self._label.config(text=held if mods else self._prompt)
+
+    def _on_press(self, event: tk.Event) -> None:
+        if event.keysym == "Escape":
+            self._finish(None)
+        elif self._recorded is not None:
+            self._close_in(CAPTURE_RELEASE_TIMEOUT_MS)
+        elif event.keysym in _MODIFIER_KEYSYMS:
+            self._show_held(event, pressed=True)
+        elif (token := key_token(event, self._windowing_system)) is None:
+            self._label.config(text=self._unknown_tpl.format(x=event.keysym))
+        else:
+            mods = modifiers_from_state(int(event.state), self._windowing_system)
+            self._recorded = "+".join([*mods, token])
+            self._recorded_keycode = event.keycode
+            self._label.config(text=self._recorded)
+            self._close_in(CAPTURE_RELEASE_TIMEOUT_MS)
+
+    def _on_release(self, event: tk.Event) -> None:
+        if self._recorded is not None:
+            # Not on a modifier's release: the key still held may be a shortcut too.
+            if event.keycode == self._recorded_keycode:
+                self._close_in(CAPTURE_RELEASE_GRACE_MS)
+        elif event.keysym in _MODIFIER_KEYSYMS:
+            self._show_held(event, pressed=False)
+
+    def _on_destroy(self, event: tk.Event) -> None:
+        if event.widget is self._win:
+            self._finish(None)

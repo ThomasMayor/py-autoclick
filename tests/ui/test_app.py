@@ -17,6 +17,7 @@ from unittest.mock import patch
 import pytest
 
 from pyautoclick.persistence.settings import Settings
+from pyautoclick.ui.constants import CAPTURE_RELEASE_TIMEOUT_MS
 
 pytestmark = pytest.mark.gui
 
@@ -543,3 +544,240 @@ class TestCloseOrder:
                 app._on_close()
 
         assert destroyed == [True], "the window must close"
+
+
+def _descendants(widget):
+    for child in widget.winfo_children():
+        yield child
+        yield from _descendants(child)
+
+
+class TestRecordingAShortcut:
+    """Pressing a shortcut to record it must not run it."""
+
+    @pytest.fixture
+    def recording(self, make_app):
+        """An app with the dialog open on the toggle shortcut: (app, entry, dialog)."""
+        from pyautoclick.ui.widgets.hotkey_entry import HotkeyEntry
+
+        app = make_app({"language": "en", "hotkey_auto_toggle": "<f9>"})
+        app._pointer_over_window = lambda: False
+        app.root.deiconify()
+        app.notebook.select(app.tabs["HotkeysTab"])
+        app.root.update()
+        entry = next(
+            w for w in app.tabs["HotkeysTab"].winfo_children() if isinstance(w, HotkeyEntry)
+        )
+        entry._capture()
+        dialog = next(w for w in app.root.winfo_children() if isinstance(w, tk.Toplevel))
+        dialog.focus_force()
+        app.root.update()
+        return app, entry, dialog
+
+    def test_active_shortcut_does_not_start_auto_mode(self, recording):
+        app, _entry, _dialog = recording
+
+        _press_combo(app, "<f9>")
+
+        assert app.clicker.auto_running.is_set() is False, "recording must not start clicking"
+
+    def test_emergency_stop_still_works(self, recording):
+        app, _entry, _dialog = recording
+        app.clicker.set_auto(True)
+
+        _press_combo(app, "<ctrl>+<shift>+x")
+
+        assert app.clicker.auto_running.is_set() is False, "the panic shortcut is never suspended"
+
+    def test_combo_is_applied_once_the_key_is_released(self, recording):
+        app, entry, dialog = recording
+
+        dialog.event_generate("<KeyPress-F10>")
+        _run_tk_for(app, 200)
+        while_held = (bool(dialog.winfo_exists()), app.settings.hotkey_auto_toggle)
+        dialog.event_generate("<KeyRelease-F10>")
+        _run_tk_for(app, 200)
+
+        assert while_held == (True, "<f9>"), "a held key would fire the new shortcut"
+        assert not dialog.winfo_exists(), "the release closes the dialog"
+        assert entry.var.get() == "<f10>", "the field shows the new combo"
+        assert app.settings.hotkey_auto_toggle == "<f10>", "the new combo is saved"
+
+    def test_release_generated_by_auto_repeat_does_not_close(self, recording):
+        """X11 may report a held key as release + press pairs."""
+        app, _entry, dialog = recording
+
+        dialog.event_generate("<KeyPress-F10>")
+        dialog.event_generate("<KeyRelease-F10>")
+        _run_tk_for(app, 10)
+        dialog.event_generate("<KeyPress-F10>")
+        _run_tk_for(app, 200)
+
+        assert dialog.winfo_exists(), "the key is still held"
+
+    def test_releasing_the_modifier_first_does_not_close(self, recording):
+        """F10 still held would fire a shortcut on F10 alone."""
+        app, _entry, dialog = recording
+
+        dialog.event_generate("<KeyPress-Control_L>")
+        dialog.event_generate("<Control-KeyPress-F10>")
+        dialog.event_generate("<KeyRelease-Control_L>")
+        _run_tk_for(app, 200)
+        while_held = bool(dialog.winfo_exists())
+        dialog.event_generate("<KeyRelease-F10>")
+        _run_tk_for(app, 200)
+
+        assert while_held, "only the release of the recorded key closes the dialog"
+        assert app.settings.hotkey_auto_toggle == "<ctrl>+<f10>", "the full combo is saved"
+
+    def test_second_capture_is_ignored_while_one_is_open(self, recording):
+        """Space pressed twice on the button; the first close would end the suspension."""
+        app, entry, dialog = recording
+
+        entry._capture()
+
+        dialogs = [w for w in app.root.winfo_children() if isinstance(w, tk.Toplevel)]
+        assert dialogs == [dialog], "one dialog at a time"
+
+    def test_dialog_closes_even_if_the_release_is_never_seen(self, recording):
+        app, _entry, dialog = recording
+
+        dialog.event_generate("<KeyPress-F10>")
+        _run_tk_for(app, CAPTURE_RELEASE_TIMEOUT_MS + 300)
+
+        assert not dialog.winfo_exists(), "a lost release must not leave the dialog open"
+        assert app.settings.hotkey_auto_toggle == "<f10>", "the combo is kept"
+
+    @pytest.mark.parametrize("how", ["escape", "close", "destroyed"])
+    def test_shortcuts_work_again_after_a_cancel(self, recording, how):
+        app, _entry, dialog = recording
+
+        if how == "escape":
+            dialog.event_generate("<KeyPress-Escape>")
+        elif how == "close":
+            app.root.tk.call(*app.root.tk.splitlist(dialog.protocol("WM_DELETE_WINDOW")))
+        else:
+            dialog.destroy()
+        app.root.update()
+        _press_combo(app, "<f9>")
+
+        assert app.settings.hotkey_auto_toggle == "<f9>", "a cancel changes nothing"
+        assert app.clicker.auto_running.is_set() is True, "the shortcut must work again"
+
+    def test_label_follows_the_modifiers_held(self, recording):
+        app, _entry, dialog = recording
+        label = next(w for w in dialog.winfo_children() if w.winfo_class() == "TLabel")
+        prompt = label.cget("text")
+
+        dialog.event_generate("<KeyPress-Control_L>")
+        pressed = label.cget("text")
+        dialog.event_generate("<KeyRelease-Control_L>")
+
+        assert pressed == app._t("capture_inprogress", x="<ctrl>"), "Ctrl shows at once"
+        assert label.cget("text") == prompt, "the prompt comes back once nothing is held"
+
+
+class TestAboutLinks:
+    def test_links_take_the_theme_color_after_each_toggle(self, make_app):
+        from tkinter import ttk
+
+        from pyautoclick.ui.widgets.link_label import LinkLabel
+
+        app = make_app({"language": "en", "theme": "light"})
+        links = [w for w in _descendants(app.tabs["AboutTab"]) if isinstance(w, LinkLabel)]
+        forced = []
+        for _ in range(3):
+            # An explicit widget color (sv-ttk's palette) would win over the link style.
+            forced += [str(w.cget(o)) for w in links for o in ("foreground", "background")]
+            app._toggle_theme()
+            app.root.update()
+        app._change_language("fr")
+        app.root.update()
+        links = [w for w in _descendants(app.tabs["AboutTab"]) if isinstance(w, LinkLabel)]
+        forced += [str(w.cget("foreground")) for w in links]
+
+        assert links, "the About tab has links"
+        assert set(forced) == {""}, "links must be colored by their style"
+        assert ttk.Style().lookup("Link.TLabel", "foreground"), "the style has a color"
+
+    def test_no_email_address_is_shown(self, make_app):
+        app = make_app({"language": "en"})
+
+        texts = [
+            str(w.cget("text"))
+            for w in _descendants(app.tabs["AboutTab"])
+            if w.winfo_class() == "TLabel"
+        ]
+
+        assert not [t for t in texts if "@" in t], "the author's e-mail must not be published"
+
+
+class TestLayout:
+    @pytest.mark.parametrize("lang", ["fr", "de", "he"])
+    def test_labels_do_not_touch_their_field(self, make_app, lang):
+        app = make_app({"language": lang})
+        app.root.deiconify()
+        touching = []
+        for name in ("HoldTab", "AutoTab", "HotkeysTab", "SettingsTab"):
+            tab = app.tabs[name]
+            app.notebook.select(tab)
+            app.root.update()
+            rows: dict[int, list] = {}
+            for w in tab.grid_slaves():
+                info = w.grid_info()
+                if int(info["columnspan"]) == 1:
+                    rows.setdefault(int(info["row"]), []).append(w)
+            for pair in rows.values():
+                left, right = sorted(pair, key=lambda w: w.winfo_x())
+                if right.winfo_x() - (left.winfo_x() + left.winfo_width()) < 4:
+                    touching.append((name, left, right))
+
+        assert touching == [], "a gap must separate each label from its field"
+
+    def test_language_list_shows_every_language(self, make_app):
+        from pyautoclick.i18n import LANGUAGES
+
+        app = make_app({"language": "en"})
+        combo = next(
+            w for w in app.tabs["SettingsTab"].winfo_children() if w.winfo_class() == "TCombobox"
+        )
+
+        assert int(combo.cget("height")) >= len(LANGUAGES), "no language may need scrolling"
+
+
+class TestRightToLeft:
+    def test_first_tab_is_selected_and_rightmost(self, make_app):
+        app = make_app({"language": "he"})
+
+        shown = [app.notebook.tab(i, "text") for i in app.notebook.tabs()]
+
+        assert shown[-1] == app._t("tab_hold"), "tabs read from right to left"
+        assert app.notebook.select() == str(app.tabs["HoldTab"]), "start on the first tab"
+
+    def test_language_change_keeps_the_open_tab(self, make_app):
+        app = make_app({"language": "en"})
+        app.notebook.select(app.tabs["SettingsTab"])
+
+        opened = []
+        for lang in ("he", "fr"):
+            app._change_language(lang)
+            app.root.update()
+            opened.append(app.notebook.select() == str(app.tabs["SettingsTab"]))
+
+        assert opened == [True, True], "the Settings tab must stay open in both directions"
+
+    def test_status_bar_shortcuts_keep_a_gap_from_the_theme_button(self, make_app):
+        app = make_app({"language": "he"})
+        app.root.deiconify()
+        app.root.update()
+        bar = app.status_bar
+        button = bar.theme_btn
+        right_of_button = [
+            w.winfo_x()
+            for w in bar.winfo_children()
+            if w is not button and w.winfo_x() >= button.winfo_x() + button.winfo_width()
+        ]
+
+        gap = min(right_of_button) - (button.winfo_x() + button.winfo_width())
+
+        assert gap >= 4, "the shortcuts must not touch the button"

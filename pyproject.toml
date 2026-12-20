@@ -4,12 +4,12 @@ build-backend = "hatchling.build"
 
 [project]
 name = "pyautoclick"
-version = "0.5.1"
+version = "0.5.2"
 description = "Hold-to-click and auto-click with global hotkeys, multi-language UI."
 readme = "README.md"
 license = { file = "LICENSE" }
 requires-python = ">=3.11"
-authors = [{ name = "Thomas Mayor", email = "thomas.mayor.ge@gmail.com" }]
+authors = [{ name = "Thomas Mayor" }]
 keywords = ["autoclicker", "auto-click", "tkinter", "pynput", "linux", "desktop"]
 classifiers = [
     "Development Status :: 4 - Beta",
@@ -46,6 +46,9 @@ pyautoclick = "pyautoclick.__main__:main"
 [project.urls]
 Homepage = "https://github.com/ThomasMayor/py-autoclick"
 Issues = "https://github.com/ThomasMayor/py-autoclick/issues"
+
+[tool.hatch.build.targets.sdist]
+exclude = ["/docs/showcase*", "/tools"]
 
 [tool.hatch.build.targets.wheel]
 packages = ["pyautoclick"]

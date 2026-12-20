@@ -50,11 +50,18 @@ class LinkLabel(ttk.Label):
         self._font.configure(underline=True)
         self.configure(font=self._font)
         self.bind("<ButtonRelease-1>", self._on_release, add="+")
+        self.bind("<<ThemeChanged>>", self._use_style_colors, add="+")
         for sequence in ("<KeyPress-Return>", "<KeyPress-KP_Enter>", "<KeyPress-space>"):
             self.bind(sequence, self._on_key, add="+")
         self.bind("<FocusIn>", lambda _e: self.configure(style=LINK_FOCUS_STYLE), add="+")
         self.bind("<FocusOut>", lambda _e: self.configure(style=LINK_STYLE), add="+")
         Tooltip(self, url)
+
+    def _use_style_colors(self, _event: tk.Event) -> None:
+        """Drop the widget colors set by sv-ttk's ``tk_setPalette``: they would
+        win over the link styles. Each theme change sets them again, on the
+        main window, before this widget gets the event."""
+        self.configure(foreground="", background="")
 
     def _on_release(self, event: tk.Event) -> None:
         if 0 <= event.x < self.winfo_width() and 0 <= event.y < self.winfo_height():

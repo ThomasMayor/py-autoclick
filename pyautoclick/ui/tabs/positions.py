@@ -39,6 +39,7 @@ class PositionsTab(BaseTab):
             highlightthickness=1,
             relief="flat",
             exportselection=False,
+            justify=self.justify,
         )
         theme_listbox(self.pos_listbox, self.ctx.get_theme())
         self.pos_listbox.grid(row=1, column=self.col(0), sticky="nsew")
@@ -53,11 +54,12 @@ class PositionsTab(BaseTab):
         # of buttons mirrors (Add(3s) | Remove | Clear). There is no immediate
         # "Add": clicking it would always record the button's own position.
         side = self.side("left")
+        gap = (0, 6) if self.is_rtl else (6, 0)
         add = ttk.Button(btns, text=t("btn_add_delayed"), command=self._add_delayed)
         add.pack(side=side)
         Tooltip(add, t("btn_add_delayed_tip"))
-        ttk.Button(btns, text=t("btn_remove"), command=self._remove).pack(side=side, padx=(6, 0))
-        ttk.Button(btns, text=t("btn_clear"), command=self._clear).pack(side=side, padx=(6, 0))
+        ttk.Button(btns, text=t("btn_remove"), command=self._remove).pack(side=side, padx=gap)
+        ttk.Button(btns, text=t("btn_clear"), command=self._clear).pack(side=side, padx=gap)
 
     def _refresh(self) -> None:
         self.pos_listbox.delete(0, tk.END)

@@ -17,7 +17,7 @@ from pyautoclick.core.clicker import AutoClicker
 from pyautoclick.core.limits import SETTING_BOUNDS
 from pyautoclick.i18n import is_rtl
 from pyautoclick.persistence.settings import Settings
-from pyautoclick.ui.constants import TAB_PADDING
+from pyautoclick.ui.constants import LABEL_GAP, TAB_PADDING
 from pyautoclick.ui.context import AppContext
 
 
@@ -82,6 +82,16 @@ class BaseTab(ttk.Frame, ABC):
     def sticky_label(self) -> str:
         """``sticky=`` value for the label column."""
         return "e" if self._rtl else "w"
+
+    @property
+    def label_padx(self) -> tuple[int, int]:
+        """``padx=`` for the label column: a gap on the side of the fields."""
+        return (LABEL_GAP, 0) if self._rtl else (0, LABEL_GAP)
+
+    @property
+    def justify(self) -> str:
+        """``justify=`` for text inside fields: the side where reading starts."""
+        return "right" if self._rtl else "left"
 
     # ------------------------------------------------------------------
     # Shortcuts

@@ -24,13 +24,15 @@ from pyautoclick.core.clicker import AutoClicker
 from pyautoclick.core.hotkeys import HotkeyManager
 from pyautoclick.core.platform_capabilities import PlatformCapabilities, detect
 from pyautoclick.core.single_instance import cleanup_socket
-from pyautoclick.i18n import LANGUAGES, detect_system_language, t
+from pyautoclick.i18n import LANGUAGES, detect_system_language, is_rtl, t
 from pyautoclick.persistence.settings import Settings
 from pyautoclick.services.notifications import notify
 from pyautoclick.ui.constants import (
     ARMED_START_FALLBACK_MS,
     NOTEBOOK_PADX,
     NOTEBOOK_PADY_TOP,
+    NOTEBOOK_STYLE,
+    RTL_NOTEBOOK_STYLE,
     TICK_INTERVAL_MS,
     TITLE_ACTIVE_FORMAT,
     TRANSIENT_STATUS_MS,
@@ -158,6 +160,7 @@ class App:
                 toggle_theme=self._toggle_theme,
                 change_language=self._change_language,
                 refresh_hotkeys=self._refresh_hotkeys,
+                set_capturing=self.hotkey_manager.set_suspended,
                 request_auto=self.request_auto,
                 targets_changed=self._auto_targets_changed,
                 capabilities=self.capabilities,
@@ -198,7 +201,8 @@ class App:
         self.status_bar = StatusBar(self.root, ctx)
         self.status_bar.pack(side="bottom", fill="x")
 
-        self.notebook = ttk.Notebook(self.root)
+        rtl = is_rtl(self.lang)
+        self.notebook = ttk.Notebook(self.root, style=RTL_NOTEBOOK_STYLE if rtl else NOTEBOOK_STYLE)
         self.notebook.pack(
             fill="both", expand=True, padx=NOTEBOOK_PADX, pady=(NOTEBOOK_PADY_TOP, 0)
         )
@@ -206,21 +210,19 @@ class App:
         self.tabs = {}
         for TabCls in ALL_TABS:
             tab = TabCls(self.notebook, ctx)
-            self.notebook.add(tab, text=ctx.t(TabCls.title_key))
+            position = 0 if rtl and self.tabs else "end"
+            self.notebook.insert(position, tab, text=ctx.t(TabCls.title_key))
             self.tabs[TabCls.__name__] = tab
 
     def _rebuild_ui(self) -> None:
-        try:
-            current = self.notebook.index("current") if self.notebook else 0
-        except tk.TclError:
-            current = 0
+        # By name: the tab order depends on the writing direction.
+        opened = self.notebook.select() if self.notebook else ""
+        current = next((name for name, tab in self.tabs.items() if str(tab) == opened), None)
         for w in list(self.root.winfo_children()):
             w.destroy()
         self._build_ui()
-        try:
-            self.notebook.select(current)
-        except tk.TclError:
-            pass
+        if current is not None:
+            self.notebook.select(self.tabs[current])
         self._refresh_hotkeys()
         # The old tabs' Tk variables are now cyclic garbage. Collect them here:
         # finalized on an engine thread, Variable.__del__ would wait for this
@@ -263,7 +265,12 @@ class App:
                 "on_press": self._hk_momentary_press,
                 "on_release": self._hk_momentary_release,
             },
-            {"combo": s.hotkey_panic, "mode": "toggle", "on_press": self._hk_panic},
+            {
+                "combo": s.hotkey_panic,
+                "mode": "toggle",
+                "on_press": self._hk_panic,
+                "always": True,
+            },
         ]
         invalid = self.hotkey_manager.configure(specs)
         # Update hotkeys tab error label

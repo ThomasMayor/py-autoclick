@@ -412,3 +412,82 @@ class TestCapturedSymbolCombos:
         hm._on_press("<shift_l>")
 
         assert panics == ["x", "x"], "each press fires the stop once, Ctrl+Shift alone never"
+
+
+class TestSuspended:
+    """While a shortcut is being recorded, pressing it must not trigger it."""
+
+    @staticmethod
+    def _configure(hm, events: list[str]) -> None:
+        hm.configure(
+            [
+                {"combo": "<f9>", "mode": "toggle", "on_press": lambda: events.append("toggle")},
+                {
+                    "combo": "<f8>",
+                    "mode": "momentary",
+                    "on_press": lambda: events.append("hold"),
+                    "on_release": lambda: events.append("unhold"),
+                },
+                {
+                    "combo": "<f7>",
+                    "mode": "toggle",
+                    "always": True,
+                    "on_press": lambda: events.append("panic"),
+                },
+            ]
+        )
+
+    @pytest.mark.parametrize("key", ["<f9>", "<f8>"])
+    def test_suspended_binding_does_not_fire(self, hm, key):
+        events: list[str] = []
+        self._configure(hm, events)
+
+        hm.set_suspended(True)
+        hm._on_press(key)
+        hm._on_release(key)
+
+        assert events == [], "neither the press nor the release may reach the app"
+
+    def test_always_binding_still_fires(self, hm):
+        events: list[str] = []
+        self._configure(hm, events)
+
+        hm.set_suspended(True)
+        hm._on_press("<f7>")
+
+        assert events == ["panic"], "the emergency stop must never be suspended"
+
+    def test_key_held_across_the_resume_does_not_fire_until_pressed_again(self, hm):
+        events: list[str] = []
+        self._configure(hm, events)
+
+        hm.set_suspended(True)
+        hm._on_press("<f9>")
+        hm.set_suspended(False)
+        hm._on_press("<f9>")  # auto-repeat of the same press
+        held = list(events)
+        hm._on_release("<f9>")
+        hm._on_press("<f9>")
+
+        assert held == [], "a key held since the recording must not fire"
+        assert events == ["toggle"], "a new press fires normally"
+
+    def test_release_of_a_momentary_started_before_is_delivered(self, hm):
+        events: list[str] = []
+        self._configure(hm, events)
+
+        hm._on_press("<f8>")
+        hm.set_suspended(True)
+        hm._on_release("<f8>")
+
+        assert events == ["hold", "unhold"], "a running momentary must still stop"
+
+    def test_suspension_survives_a_reconfigure(self, hm):
+        events: list[str] = []
+        self._configure(hm, events)
+
+        hm.set_suspended(True)
+        self._configure(hm, events)
+        hm._on_press("<f9>")
+
+        assert events == [], "saving the new combo must not resume the shortcuts"

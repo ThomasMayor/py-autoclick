@@ -1104,6 +1104,33 @@ are refused.
 connection before `setxkbmap`: Xvfb resets its keymap when its last client
 leaves). Windows and macOS have no such test yet.
 
+### Pitfall #21 — Recording a shortcut ran it
+
+**Symptom**: pressing Ctrl+Shift+E in the capture dialog, to record it again,
+started auto mode: real clicks on the desktop.
+
+**Cause**: the global listener sees every key, whatever window has the focus; a
+modal dialog does not stop it. Pausing it is not enough either: a key still held
+when the dialog closes keeps repeating, and would fire its new shortcut.
+
+**Fix**: `HotkeyManager.set_suspended` silences the bindings during a capture,
+except those marked `always` (emergency stop); the dialog reports the combo once
+the recorded key itself is released (a modifier released first does not count),
+and only one dialog can be open.
+
+**Prevention**: any UI that asks the user to press keys or buttons must consider
+what the global listeners do with them. Never suspend the emergency stop.
+
+### Pitfall #22 — sv-ttk overrides the colors of ttk styles
+
+**Symptom**: the About links ignored the color of their `Link.TLabel` style.
+
+**Cause**: on each `<<ThemeChanged>>`, sv-ttk calls `tk_setPalette`, which sets
+`foreground` and `background` on every widget; a widget option wins over a style.
+
+**Fix / prevention**: a ttk widget colored by its own style clears both options
+on `<<ThemeChanged>>` (see `LinkLabel`).
+
 ---
 
 ## 7. When in doubt

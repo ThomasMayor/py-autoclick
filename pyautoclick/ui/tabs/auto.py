@@ -40,10 +40,12 @@ class AutoTab(BaseTab):
 
         # Action
         ttk.Label(self, text=t("label_action"), anchor=self.anchor_label).grid(
-            row=1, column=L, sticky=SL, pady=ROW_PADY
+            row=1, column=L, sticky=SL, padx=self.label_padx, pady=ROW_PADY
         )
         self.auto_action_var = tk.StringVar(value=t(f"action_{s.auto_action}"))
-        cb = ttk.Combobox(self, textvariable=self.auto_action_var, state="readonly")
+        cb = ttk.Combobox(
+            self, textvariable=self.auto_action_var, state="readonly", justify=self.justify
+        )
         cb.configure(postcommand=lambda: cb.configure(values=self._action_labels()))
         cb.configure(values=self._action_labels())
         cb.grid(row=1, column=C, sticky="ew", pady=ROW_PADY)
@@ -99,7 +101,11 @@ class AutoTab(BaseTab):
         """Label + spinbox bound to the integer setting ``name``."""
         bounds = SETTING_BOUNDS[name]
         ttk.Label(self, text=self.t(label), anchor=self.anchor_label).grid(
-            row=row, column=self.col(0), sticky=self.sticky_label, pady=ROW_PADY
+            row=row,
+            column=self.col(0),
+            sticky=self.sticky_label,
+            padx=self.label_padx,
+            pady=ROW_PADY,
         )
         var = tk.IntVar(value=getattr(self.settings, name))
 
@@ -107,7 +113,13 @@ class AutoTab(BaseTab):
             self.apply_int_setting(var, name, push)
 
         spin = ttk.Spinbox(
-            self, from_=bounds.lo, to=bounds.hi, increment=step, textvariable=var, command=apply
+            self,
+            from_=bounds.lo,
+            to=bounds.hi,
+            increment=step,
+            textvariable=var,
+            justify=self.justify,
+            command=apply,
         )
         spin.grid(row=row, column=self.col(1), sticky="ew", pady=ROW_PADY)
         spin.bind("<FocusOut>", lambda _e: apply())

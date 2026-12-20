@@ -17,7 +17,6 @@ from typing import Any
 from pyautoclick import __version__
 from pyautoclick.core.platform_capabilities import runtime_summary
 from pyautoclick.project_info import (
-    AUTHOR_EMAIL,
     AUTHOR_GITHUB_URL,
     AUTHOR_LINKEDIN_URL,
     AUTHOR_NAME,
@@ -65,7 +64,6 @@ class AboutTab(BaseTab):
             lambda p: ttk.Label(
                 p, text=t("about_developed_by", name=AUTHOR_NAME), font=ABOUT_HEADING_FONT
             ),
-            lambda p: LinkLabel(p, AUTHOR_EMAIL, f"mailto:{AUTHOR_EMAIL}"),
             lambda p: LinkLabel(p, "GitHub", AUTHOR_GITHUB_URL),
             lambda p: LinkLabel(p, "LinkedIn", AUTHOR_LINKEDIN_URL),
         )
