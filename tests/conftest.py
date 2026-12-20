@@ -18,8 +18,11 @@ display. What the fake does not emulate is checked elsewhere:
 
 - the real Button vocabulary of each backend: ``tests/core/test_buttons_backends.py``
   (subprocesses without the fake);
-- the real input devices, permissions and event delivery: manual protocol in
-  README "Testing".
+- listener threads and the key names X11 really sends:
+  ``tests/ui/test_real_listeners_x11.py`` and ``tests/ui/test_hotkey_capture_x11.py``
+  (real listeners under Xvfb, ``gui`` tests);
+- the real input devices, permissions and event delivery on Windows and macOS:
+  manual protocol in README "Testing".
 
 What the fake emulates, and what it does not:
 
@@ -29,10 +32,18 @@ What the fake emulates, and what it does not:
   tests/core/test_buttons_backends.py.
 - ``mouse.Controller``: records calls (MagicMock); never moves the pointer.
 - ``mouse.Listener`` / ``keyboard.Listener``: no thread; ``_stopped`` records stop().
+  Their ``stop()`` never fails, while the real one can (AttributeError on
+  Python 3.14 right after ``start()``): the tests of that case make ``stop``
+  raise on the listener instance (tests/core/test_clicker.py, test_hotkeys.py).
 - ``keyboard.HotKey.parse``: pynput's grammar (``+`` right after a separator
   is the plus key, a key is one character or a ``<name>``; duplicates are
   rejected), returning lower-case strings. ``<name>`` is not checked against
   pynput's ``Key`` names.
+- ``keyboard.Key``: only ``alt`` and ``shift``; ``keyboard.KeyCode.from_vk``: equal to the
+  parsed ``<name>`` for Tab, Print and Pause (X11 keysyms), else a bare code.
+  Only those three named keys and the bare codes carry a key code (``vk``):
+  the real ``canonical()`` gives one to every named key but the modifiers
+  (``<f7>``, ``<esc>``...), which are plain strings here.
 - ``keyboard.Listener.canonical``: lower-cases and folds left/right modifiers
   (``<ctrl_l>`` -> ``<ctrl>``), like the real one, so a missing call is caught.
   Modifiers come back as ``keyboard.Key`` and one-character keys with a
@@ -44,6 +55,7 @@ What the fake emulates, and what it does not:
 
 from __future__ import annotations
 
+import functools
 import json
 import os
 import sys
@@ -112,7 +124,53 @@ def _install_fake_pynput() -> None:
             return key
 
     class _Key(str):
-        """Stand-in for ``pynput.keyboard.Key``: what ``canonical()`` returns for a modifier."""
+        """Stand-in for ``pynput.keyboard.Key``: what ``canonical()`` returns for a modifier.
+
+        ``alt`` and ``shift`` are the only members: a name missing here raises, as a name
+        missing from a real backend would (darwin has no ``pause``).
+        tests/core/test_buttons_backends.py checks the names against every backend.
+        """
+
+    _Key.alt = _Key("<alt>")
+    _Key.shift = _Key("<shift>")
+
+    class _VkKey:
+        """A key known by its code only: ``KeyCode.from_vk`` for an unnamed key."""
+
+        char = None
+
+        def __init__(self, vk: int) -> None:
+            self.vk = vk
+
+        def __repr__(self) -> str:
+            return f"<{self.vk}>"
+
+        def __eq__(self, other: object) -> bool:
+            return isinstance(other, _VkKey) and self.vk == other.vk
+
+        def __hash__(self) -> int:
+            return hash(("FakeVk", self.vk))
+
+    # X11 keysyms of the keys the fake names: the real ``HotKey.parse("<tab>")``
+    # and ``canonical(Key.tab)`` both give ``KeyCode.from_vk`` of that keysym.
+    # Like the real one, such a key carries its key code (``vk``).
+    class _NamedVkKey(str):
+        vk: int
+
+    def _named(name: str, vk: int) -> _NamedVkKey:
+        key = _NamedVkKey(name)
+        key.vk = vk
+        return key
+
+    named_vks = {
+        vk: _named(name, vk)
+        for vk, name in {0xFF09: "<tab>", 0xFF61: "<print_screen>", 0xFF13: "<pause>"}.items()
+    }
+
+    class _KeyCode:
+        @staticmethod
+        def from_vk(vk: int):
+            return named_vks.get(vk) or _VkKey(vk)
 
     class _CharKey(str):
         """Stand-in for ``KeyCode.from_char``: what ``canonical()`` returns for a character."""
@@ -162,7 +220,7 @@ def _install_fake_pynput() -> None:
             self._stopped = True
 
         def canonical(self, key):
-            if not isinstance(key, str):
+            if not isinstance(key, str) or isinstance(key, _NamedVkKey):
                 return key
             key = key.lower()
             for side in ("_l>", "_r>"):
@@ -180,6 +238,7 @@ def _install_fake_pynput() -> None:
     fake_keyboard = ModuleType("pynput.keyboard")
     fake_keyboard.HotKey = _HotKey
     fake_keyboard.Key = _Key
+    fake_keyboard.KeyCode = _KeyCode
     fake_keyboard.Listener = _KeyboardListener
 
     fake_pynput = ModuleType("pynput")
@@ -224,6 +283,38 @@ def pytest_collection_modifyitems(config: pytest.Config, items: list[pytest.Item
     for item in items:
         if "gui" in item.keywords:
             item.add_marker(skip)
+
+
+@functools.cache
+def _display_problem() -> str:
+    """Why Tk cannot open a window here; empty when it can. Asked once per run."""
+    try:
+        import tkinter
+    except ImportError as exc:
+        return f"tkinter cannot be imported: {exc}"
+    try:
+        root = tkinter.Tk()
+    except tkinter.TclError as exc:
+        return str(exc)
+    root.destroy()
+    return ""
+
+
+@pytest.hookimpl(tryfirst=True)
+def pytest_runtest_setup(item: pytest.Item) -> None:
+    """Fail an enabled ``gui`` test that has no display, before any fixture can skip it.
+
+    Skipped, the tests of the whole UI layer would leave the run green
+    without having run at all.
+    """
+    if "gui" not in item.keywords or os.environ.get(GUI_TESTS_ENV) != "1":
+        return
+    problem = _display_problem()
+    if problem:
+        pytest.fail(
+            f"{GUI_TESTS_ENV}=1 but Tk has no usable display ({problem}): run under xvfb-run",
+            pytrace=False,
+        )
 
 
 # ---------------------------------------------------------------------------

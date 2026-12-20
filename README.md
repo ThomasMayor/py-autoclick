@@ -30,16 +30,22 @@ validated where.
 ## Safety
 
 An auto-clicker that cannot be stopped is dangerous. These are the guarantees
-the engine gives, each covered by a deterministic test in
-`tests/core/test_clicker.py`:
+the app gives. The engine's part is covered by deterministic tests
+(`tests/core/test_clicker.py`), the window's part by the UI tests
+(`tests/ui/`), and what depends on thread timing by tests that drive the real
+app with the real pynput under Xvfb (`tests/ui/test_real_listeners_x11.py`):
 
+- **Hold mode** stops as soon as the trigger is released, whatever the click
+  rate and even when the clicks land on the app's own window.
 - **Emergency stop** (panic shortcut, default `Ctrl+Shift+X`, or `Esc` while
   the window has focus): auto mode starts no new click, and a button held for
   the click duration is released immediately — not after the remaining
   duration, interval or jitter. Hold mode stops until the trigger is pressed
-  again. The shortcut acts on the engine directly, even when the window is busy.
-- **Closing the app** (window, `Ctrl+C`, `SIGTERM`) releases any held button
-  before exiting.
+  again. The shortcut acts on the engine directly, even when the window is
+  busy; so do the toggle shortcut when it stops auto mode and the release of
+  the hold-to-click shortcut.
+- **Closing the app** (window, `Ctrl+C`, `SIGTERM`, the terminal it was started
+  from) releases any held button before exiting.
 - **Input errors**: if the system refuses a click or a cursor move, auto mode
   stops with a visible message instead of clicking somewhere else or silently
   doing nothing. Errors are written to the log file.
@@ -50,11 +56,19 @@ the engine gives, each covered by a deterministic test in
   trigger never acts as an action button (the app would see its own clicks).
 - **Visible activity**: the window title and the status bar show when the app
   is clicking. The status bar lists only the shortcuts that are actually
-  registered.
+  registered; when room is short, the status text is shortened first, and the
+  emergency-stop shortcut stays in sight.
+- **One shortcut, one action**: recording a combination already used by another
+  action is refused, one found in the settings file is reported in the
+  Shortcuts tab, and the key that opens the capture dialog is never recorded.
 
 What it cannot guarantee: a click already being sent at the exact instant of
 the stop still completes (it is released at once), and if the operating
-system refuses the release itself, the app can only report it.
+system refuses the release itself, the app can only report it. `Esc` in the
+window is handled by the window itself: if auto mode clicks every few
+milliseconds on one of the app's own controls, `Esc` waits behind those clicks
+(up to seconds at a 1 ms interval), while the emergency-stop shortcut still
+acts at once.
 
 ## Installation
 
@@ -81,7 +95,19 @@ pipx install pyautoclick
 pyautoclick
 ```
 
-On Debian/Ubuntu, tkinter is a separate package: `sudo apt install python3-tk`.
+On Linux, install these system packages first. tkinter is packaged apart from
+Python, and the install compiles `evdev` (a dependency of pynput, published as
+source code only), which needs a C compiler and the Python headers:
+
+| Distribution | Command |
+|---|---|
+| Debian / Ubuntu | `sudo apt install build-essential python3-dev python3-tk` |
+| Fedora | `sudo dnf install gcc python3-devel python3-tkinter` |
+
+Without the compiler or the headers, the install stops with `Failed building
+wheel for evdev` and installs nothing. The
+[standalone binary](#pre-built-binaries-no-python-required) needs none of
+these packages.
 
 ### Development (editable)
 
@@ -91,6 +117,8 @@ cd py-autoclick
 python3 -m venv .venv && . .venv/bin/activate
 pip install -e ".[dev]"
 ```
+
+On Linux, this needs the same system packages as an install [from PyPI](#from-pypi).
 
 ### Direct launch (no install)
 
@@ -133,7 +161,8 @@ Everything lives in one directory: `~/.config/autoclicker/` on Linux and macOS
 
 Manual edits of `config.json` are honored on the next launch. Out-of-range
 numbers are clamped to the nearest allowed value; other invalid values fall
-back to their default (each case is logged).
+back to their default (each case is logged). A `config.json` that is a
+symbolic link is followed: the linked file is written and the link is kept.
 
 Uninstall: `pipx uninstall pyautoclick` (or delete the binary / `.app`), then
 delete the directory above and any `.desktop` file you created.
@@ -194,8 +223,8 @@ pyautoclick
 ```
 
 Windows specifics:
-- **Lock & IPC**: `msvcrt.locking` for the single-instance lock, TCP loopback (`127.0.0.1:<random_port>`) instead of a Unix socket. The port is written to `%APPDATA%\autoclicker\app.port`.
-- **Notifications** (optional): install the [BurntToast](https://github.com/Windos/BurntToast) PowerShell module — `Install-Module -Name BurntToast -Scope CurrentUser`. Without it, notifications are skipped silently.
+- **Lock & IPC**: `msvcrt.locking` for the single-instance lock, TCP loopback (`127.0.0.1:<random_port>`) instead of a Unix socket. The port and a random token, which a second launch must present, are written to `%APPDATA%\autoclicker\app.port`.
+- **Notifications** (optional): install the [BurntToast](https://github.com/Windos/BurntToast) PowerShell module — `Install-Module -Name BurntToast -Scope CurrentUser`. Without it, notifications are skipped: one hidden PowerShell is started at the first notification of a session to find that out, then none.
 - **Side mouse buttons**: reported by pynput as X1/X2 and shown as side buttons 8/9. Use the *Test* tab to see what your mouse emits.
 - **Elevated windows**: Windows does not deliver input from a normal process to applications running as administrator.
 
@@ -236,14 +265,16 @@ macOS specifics:
 ## Testing: what is validated, and how
 
 CI runs the suite on Linux, Windows and macOS with Python 3.11–3.14. Most
-tests replace pynput with a fake (`tests/conftest.py`), so a green CI does not
-prove that real input works on every OS. The layers are:
+tests replace pynput with a fake (`tests/conftest.py`), which has no thread
+and no real key names, so a green CI does not prove that real input works on
+every OS. The layers are:
 
 | Layer | What it proves | Where it runs |
 |---|---|---|
 | Unit tests (fake pynput) | Engine stop guarantees, settings loading/saving, i18n, hotkey dispatch, single-instance lock and IPC (POSIX) | Every CI job |
-| Real-backend tests | Every button name resolves with the real pynput backend; the engine starts with the smallest backend vocabulary | Every CI job (Linux under Xvfb) |
-| UI tests (`gui` marker) | The real Tk app: settings survive UI rebuilds, UI state follows the engine, Esc/panic, armed start, clamped inputs | Linux CI under Xvfb; opt-in locally (they take the focus and move the pointer) |
+| Real-backend tests | Every button and key name the code uses exists in each pynput backend (read from pynput's sources for the systems that cannot run here); the engine starts with the smallest backend vocabulary | Every CI job (Linux under Xvfb) |
+| UI tests (`gui` marker) | The real Tk app: settings reach the engine and the file, UI state follows the engine, Esc/panic, armed start, typed and clamped inputs, every tab at the minimum size in the 11 languages, shortcut capture | Linux CI under Xvfb; opt-in locally (they take the focus and move the pointer) |
+| Real listeners (`gui`, `linux_only`) | The real app with the real pynput and real key and button events: hold stops at release even over the app's own controls, the emergency stop acts while the window is busy, keys released under another name do not stay pressed, signals release a held button, a second launch brings the first forward | Linux CI under Xvfb; opt-in locally |
 | Binary launch | The packaged app reaches "UI ready" | Release workflow, on each OS |
 | Manual (physical) | Real clicks, real side buttons, permissions, Wayland | The protocol below, before a release |
 
@@ -256,12 +287,19 @@ Manual protocol (10 minutes, on each platform you can access):
 5. Auto mode with positions: record two positions with *Add (3s)*, enable cycling, start → clicks alternate between them.
 6. Close the window while auto mode runs → no button stays pressed.
 7. Change the language while auto mode runs → the checkbox stays ticked; the toggle shortcut stops it on the first press.
+8. Hold mode at 200 clicks per second with the pointer over the app's theme button: release the trigger → the clicks stop at once.
+9. Hold Space for a second on a *Capture* button → nothing is recorded. On macOS, press Insert or Pause in the dialog → "Unrecognized key".
+10. At the minimum window size, every tab is whole with the system's fonts.
 
 ```bash
 DISPLAY= python3 -m pytest tests/ -q                          # headless (fake pynput, gui tests skipped)
-PYAUTOCLICK_GUI_TESTS=1 xvfb-run -a python3 -m pytest tests/ -q   # with the Tk app tests (virtual display only)
-DISPLAY= python3 -m pytest tests/ -q -m "not linux_only"      # what the macOS/Windows jobs run
+PYAUTOCLICK_GUI_TESTS=1 env -u DBUS_SESSION_BUS_ADDRESS xvfb-run -a python3 -m pytest tests/ -q --cov --cov-report=term-missing
+                                                               # everything, on a virtual display only, with the 80 % coverage gate
+DISPLAY= python3 -m pytest tests/ -q -m "not linux_only and not gui" --cov   # close to what the macOS/Windows jobs run
 ```
+
+Coverage is measured only with `--cov`; a run of a few test files neither
+fails on the gate nor writes report files.
 
 ## Architecture
 
@@ -295,11 +333,12 @@ settings, translation function, clicker, and lifecycle callbacks.
 
 - Python 3.11+ (pip/pipx installs), or nothing for the standalone binaries
 - `pynput`, `sv-ttk` (installed automatically)
-- Linux: tkinter (`python3-tk` on Debian/Ubuntu); optional `notify-send` (`libnotify-bin`) for notifications
+- Linux, pip/pipx installs only: tkinter, plus a C compiler and the Python headers to build `evdev`, a dependency of pynput (Debian/Ubuntu: `build-essential python3-dev python3-tk`; Fedora: `gcc python3-devel python3-tkinter`). The standalone binary needs none of them.
+- Linux: optional `notify-send` (`libnotify-bin`) for notifications
 
 ## About this project — a vibe-coding experiment
 
-This project started as an experiment in **vibe-coding** — building a non-trivial application in a language the author (Thomas) does not know deeply (Python). The goal was to see how far an LLM-driven workflow could go on real, production-quality code: layered architecture, tests, i18n with RTL support, cross-platform abstractions, atomic persistence, structured logging, packaging. The log of the initial experiment, with its figures at the time, is in [VIBE-CODING.md](VIBE-CODING.md).
+This project started as an experiment in **vibe-coding** — building a non-trivial application in a language the author (Thomas) does not know deeply (Python). The goal was to see how far an LLM-driven workflow could go on real, production-quality code: layered architecture, tests, i18n with RTL support, cross-platform abstractions, atomic persistence, structured logging, packaging. The log of the initial experiment, with its figures at the time, is in [VIBE-CODING.md](https://github.com/ThomasMayor/py-autoclick/blob/main/VIBE-CODING.md).
 
 The output is honest about its origin: most of the code was *generated* through dialogue, *refined* through iteration, and *validated* through automated audits — but every architectural decision was reviewed and approved by a human.
 
@@ -307,9 +346,9 @@ The output is honest about its origin: most of the code was *generated* through 
 
 - **Conversational pair-programming** with Claude (Anthropic) via Claude Code CLI. The author drives intent, the model drafts code, the author validates and redirects.
 - **Multi-agent audits**: independent specialized agents review each step, and their findings are treated as hypotheses to reproduce before anything is changed.
-- **Regression tests first**: each defect fixed during the audits got a test that fails on the old code for the right reason.
+- **Regression tests first**: a defect fixed after an audit gets a test that fails on the old code for the right reason. A later review found fixes of 0.5.0 to 0.5.2 without such a test; they got one in 0.5.3, each checked against a deliberately broken copy of the code.
 - **Layered package architecture** extracted from an initial 1300-line monolith over 6 phases, each with a checkpoint.
-- **Strict typing** where it matters: mypy strict on the core, settings as a typed dataclass with `Literal` types and validators that never crash on bad input.
+- **Strict typing** where it matters: every `mypy --strict` check on the core (engine, persistence, i18n, services), settings as a typed dataclass with `Literal` types and validators that never crash on bad input.
 - **Atomic persistence**: settings written via `tempfile.mkstemp` + `os.fsync` + `os.replace`, so a crash mid-write cannot corrupt the JSON config.
 - **i18n as data**: locales in JSON files, key and placeholder parity checked automatically, RTL layout mirroring from a `_meta.direction` field.
 - **Cross-platform abstractions**: lock + IPC use `fcntl` + `AF_UNIX` on POSIX, `msvcrt` + TCP loopback on Windows; notifications dispatch to `notify-send` / `osascript` / PowerShell BurntToast.
@@ -320,9 +359,11 @@ The output is honest about its origin: most of the code was *generated* through 
 - **Translation quality**: 9 of the 11 languages were machine-generated (`_meta.machine_translated: true` in each JSON). Native speaker contributions welcome.
 - **Plural rules**: simplified to `one`/`other` even for languages with richer rules (Russian, Arabic, Hebrew).
 - **Wayland**: global keyboard shortcuts work only in part (KDE Plasma: reported working; by its default settings, only those using Ctrl, Alt, Meta or an F key; other desktops untested) — see above.
-- **Positions outside the screen**: a saved position beyond the current screen (monitor unplugged, resolution changed) is clamped by the display server to the nearest edge; the app cannot detect it on every platform.
+- **Positions outside the screen**: a saved position beyond the current screen (monitor unplugged, resolution changed) is clamped by the display server to the nearest edge; the app cannot detect it on every platform. Coordinates are limited to ±32767.
+- **Keys that X11 names by context (Linux)**: when AltGr, a layout-switch key, or Caps Lock with Shift held is released, the app cannot tell which key went up and counts every held key as released until it is pressed again. A hold-to-click shortcut held at that moment stops, and a shortcut whose modifiers were kept down is missed. With the options that switch layout on Shift+Alt or Shift+Ctrl (`grp:alt_shift_toggle`…) or `shift:both_capslock`, this happens at each Shift release: release every key between two shortcuts.
+- **Review findings left open**: Tk on Linux still renders Arabic and Hebrew reversed, and the interface does not scale on high-density screens (limits of Tk and of the theme).
 
 ## License
 
-GPLv3 (or later) — see [LICENSE](LICENSE). You may use, modify, redistribute,
+GPLv3 (or later) — see [LICENSE](https://github.com/ThomasMayor/py-autoclick/blob/main/LICENSE). You may use, modify, redistribute,
 and sell this software, but derivative works must remain GPLv3-compatible.

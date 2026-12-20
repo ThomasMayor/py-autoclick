@@ -9,8 +9,8 @@ Notifications are captured, never sent to the desktop.
 
 from __future__ import annotations
 
-import gc
 import json
+import threading
 import tkinter as tk
 from unittest.mock import patch
 
@@ -20,51 +20,6 @@ from pyautoclick.persistence.settings import Settings
 from pyautoclick.ui.constants import CAPTURE_RELEASE_TIMEOUT_MS
 
 pytestmark = pytest.mark.gui
-
-
-@pytest.fixture
-def notifications():
-    sent: list[tuple[str, str]] = []
-    with patch("pyautoclick.ui.app.notify", lambda title, msg: sent.append((title, msg))):
-        yield sent
-
-
-@pytest.fixture
-def make_app(tmp_config_dir, notifications):
-    """Build ``App`` on a fresh Tk root from an optional config dict."""
-    roots: list[tk.Tk] = []
-    apps = []
-
-    def _make(config: dict | None = None, capabilities=None):
-        if config is not None:
-            (tmp_config_dir / "config.json").write_text(json.dumps(config))
-        try:
-            root = tk.Tk()
-        except tk.TclError as exc:
-            pytest.skip(f"no display for Tk: {exc}")
-        roots.append(root)
-        root.withdraw()
-        from pyautoclick.ui.app import App
-
-        app = App(root, capabilities=capabilities)
-        apps.append(app)
-        root.update()
-        return app
-
-    yield _make
-    for app in apps:
-        app.hotkey_manager.stop()
-        app.clicker.shutdown()
-    apps.clear()
-    # Free Tk variables on this (the Tk) thread; a later collection on a worker
-    # thread would raise "main thread is not in main loop" in Variable.__del__.
-    gc.collect()
-    for root in roots:
-        try:
-            root.destroy()
-        except tk.TclError:
-            pass
-    gc.collect()
 
 
 def _saved(tmp_config_dir) -> dict:
@@ -81,13 +36,19 @@ def _send_key(app, widget, key: str) -> None:
     app.root.update()
 
 
+def _settle(app) -> None:
+    """Let the Tk thread run what the listener and engine threads posted."""
+    app._drain_ui_queue()
+    app.root.update()
+
+
 def _press_combo(app, combo: str) -> None:
     keys = [k for k in combo.split("+") if k]
     for k in keys:
         app.hotkey_manager._on_press(k)
     for k in reversed(keys):
         app.hotkey_manager._on_release(k)
-    app.root.update()
+    _settle(app)
 
 
 class TestSettingsSurviveUiBuilds:
@@ -159,7 +120,7 @@ class TestAutoStateFollowsTheEngine:
         app.tabs["AutoTab"].auto_var.set(True)
 
         app.clicker._stop_auto(reason="limit")
-        app.root.update()
+        _settle(app)
 
         assert app.tabs["AutoTab"].auto_var.get() is False, "a limit stop must untick auto"
 
@@ -168,7 +129,7 @@ class TestAutoStateFollowsTheEngine:
         app.clicker.set_auto(True)
 
         app.clicker._stop_auto(reason="error")
-        app.root.update()
+        _settle(app)
         app._refresh_state()
 
         assert app.status_bar.status_var.get() == app._t("status_auto_error"), "error shown"
@@ -206,7 +167,10 @@ class TestArmedStart:
         app.root.deiconify()
         app.root.geometry("+0+0")
         app.root.update()
-        return app
+        yield app
+        # Tk 8.6 without a window manager: a root destroyed after the pointer was
+        # warped out of it makes a later `focus -force` in the process crash.
+        self._warp(app, 50, 50)
 
     def _warp(self, app, x: int, y: int) -> None:
         app.root.event_generate("<Motion>", warp=True, x=x, y=y)
@@ -371,7 +335,7 @@ class TestNotifications:
         app.clicker.set_auto(True)
 
         app._hk_panic()
-        app.root.update()
+        _settle(app)
 
         assert notifications[-1:] == [(app._t("app_title"), app._t("notif_panic"))], (
             "an emergency stop of a running mode must be notified"
@@ -781,3 +745,400 @@ class TestRightToLeft:
         gap = min(right_of_button) - (button.winfo_x() + button.winfo_width())
 
         assert gap >= 4, "the shortcuts must not touch the button"
+
+
+def _record_engine_starts(app) -> list[bool]:
+    """Every engine start that took effect, seen at the engine's own entry point."""
+    starts: list[bool] = []
+    real_set_auto = app.clicker.set_auto
+
+    def set_auto(on: bool, **kwargs) -> None:
+        real_set_auto(on, **kwargs)
+        if on and app.clicker.auto_running.is_set():
+            starts.append(True)
+
+    app.clicker.set_auto = set_auto
+    return starts
+
+
+def _on_a_listener_thread(call) -> None:
+    """Run ``call`` on another thread while the Tk thread is busy (it runs this test)."""
+    errors: list[BaseException] = []
+
+    def run() -> None:
+        try:
+            call()
+        except Exception as exc:  # reported by the assertion below
+            errors.append(exc)
+
+    worker = threading.Thread(target=run)
+    worker.start()
+    worker.join(5)
+    assert not worker.is_alive(), "the listener thread must not wait for the Tk thread"
+    assert errors == [], "the listener thread must not call Tk"
+
+
+class TestListenerThreadsNeverWaitForTk:
+    """A listener waiting for a busy window handles no further input: neither the
+    trigger release nor the emergency stop."""
+
+    @pytest.mark.parametrize(
+        "callback",
+        [
+            lambda app: app._hk_toggle_auto(),
+            lambda app: app._hk_momentary_press(),
+            lambda app: app._hk_momentary_release(),
+            lambda app: app._hk_panic(),
+            lambda app: app._on_button_seen(1, 2, "button", True),
+            lambda app: app._on_auto_stopped(reason="limit"),
+        ],
+        ids=["toggle", "momentary-press", "momentary-release", "panic", "button", "auto-stopped"],
+    )
+    def test_callback_returns_while_the_window_is_busy(self, make_app, callback):
+        app = make_app({"language": "en"})
+        app._pointer_over_window = lambda: False
+
+        _on_a_listener_thread(lambda: callback(app))
+
+    def test_toggle_shortcut_stops_auto_mode_while_the_window_is_busy(self, make_app):
+        app = make_app({"language": "en"})
+        app.clicker.set_auto(True)
+
+        _on_a_listener_thread(app._hk_toggle_auto)
+
+        assert app.clicker.auto_running.is_set() is False, "the stop must not wait for Tk"
+
+    def test_releasing_the_hold_shortcut_stops_while_the_window_is_busy(self, make_app):
+        app = make_app({"language": "en"})
+        app.clicker.set_auto(True)
+
+        _on_a_listener_thread(app._hk_momentary_release)
+
+        assert app.clicker.auto_running.is_set() is False, "the stop must not wait for Tk"
+
+    def test_toggle_shortcut_starts_once_the_window_is_free(self, make_app, notifications):
+        app = make_app({"language": "en", "notify_enabled": True})
+        app._pointer_over_window = lambda: False
+
+        _on_a_listener_thread(app._hk_toggle_auto)
+        before = app.clicker.auto_running.is_set()
+        _settle(app)
+
+        assert before is False, "a start needs the pointer position, read by the Tk thread"
+        assert app.clicker.auto_running.is_set() is True, "the start happens once Tk is free"
+        assert notifications[-1][1] == app._t("notif_auto_started"), "and is notified"
+
+    @pytest.mark.parametrize("starter", ["_hk_toggle_auto", "_hk_momentary_press"])
+    @pytest.mark.parametrize("stopper", ["_hk_panic", "_hk_momentary_release"])
+    def test_start_requested_before_a_stop_never_happens(
+        self, make_app, notifications, starter, stopper
+    ):
+        """Shortcut pressed while the window is busy, nothing happens, then a stop."""
+        app = make_app({"language": "en", "notify_enabled": True})
+        app._pointer_over_window = lambda: False
+        starts = _record_engine_starts(app)
+
+        getattr(app, starter)()
+        getattr(app, stopper)()
+        _settle(app)
+
+        started = [n for n in notifications if n[1] == app._t("notif_auto_started")]
+        assert starts == [], "auto mode must not start, even for an instant"
+        assert app._armed is None, "and no armed start is left"
+        assert started == [], "a start that did not happen is not announced"
+
+    @pytest.mark.parametrize("cycles", [1, 2, 3])
+    def test_hold_shortcut_released_and_pressed_again_while_busy_keeps_clicking(
+        self, make_app, cycles
+    ):
+        """Each stop bumps the engine generation: the follow-up of an earlier
+        release must not take a later release for a start to cancel."""
+        app = make_app({"language": "en"})
+        app._pointer_over_window = lambda: False
+        app.clicker.set_auto(True)
+
+        for _ in range(cycles):
+            app._hk_momentary_release()
+            app._hk_momentary_press()
+        _settle(app)
+
+        assert app.clicker.auto_running.is_set() is True, "the key is down: auto mode clicks"
+
+    @pytest.mark.parametrize("stopper", ["_hk_momentary_release", "_hk_panic", "_panic"])
+    def test_stop_leaves_no_armed_start_shown(self, make_app, stopper):
+        app = make_app({"language": "en"})
+        app._pointer_over_window = lambda: True
+        app.request_auto(True)
+        armed = app._armed is not None
+
+        getattr(app, stopper)()
+        _settle(app)
+
+        assert armed, "precondition: over the window, the start waits"
+        assert app._armed is None, "the stop cancels the waiting start"
+        assert app.tabs["AutoTab"].auto_var.get() is False, "and the checkbox shows 'off'"
+
+    @pytest.mark.parametrize("stopper", ["_hk_panic", "_hk_momentary_release", "_hk_toggle_auto"])
+    @pytest.mark.parametrize("starter", ["_hk_toggle_auto", "_hk_momentary_press"])
+    def test_start_requested_after_a_stop_happens(self, make_app, stopper, starter):
+        """A hold-to-click key released and pressed again within one poll must click again."""
+        app = make_app({"language": "en"})
+        app._pointer_over_window = lambda: False
+        app.clicker.set_auto(True)
+
+        getattr(app, stopper)()
+        stopped = not app.clicker.auto_running.is_set()
+        getattr(app, starter)()
+        _settle(app)
+
+        assert stopped, "precondition: the stop acted at once"
+        assert app.clicker.auto_running.is_set() is True, "the later request must be honoured"
+
+    def test_stop_by_shortcut_also_stops_what_the_window_started_meanwhile(self, make_app):
+        """The checkbox's armed start fires between the key and the follow-up."""
+        app = make_app({"language": "en"})
+        over = [True]
+        app._pointer_over_window = lambda: over[0]
+        app.request_auto(True)
+
+        app._hk_momentary_release()
+        over[0] = False
+        app.request_auto(True)
+        _settle(app)
+
+        assert app.clicker.auto_running.is_set() is False, "the stop covers that start too"
+        assert app.tabs["AutoTab"].auto_var.get() is False, "the checkbox shows 'off'"
+
+    def test_toggle_shortcut_stop_is_shown_and_notified(self, make_app, notifications):
+        app = make_app({"language": "en", "notify_enabled": True})
+        app.clicker.set_auto(True)
+        app.tabs["AutoTab"].auto_var.set(True)
+
+        app._hk_toggle_auto()
+        _settle(app)
+
+        assert app.tabs["AutoTab"].auto_var.get() is False, "the checkbox follows the engine"
+        assert notifications[-1][1] == app._t("notif_auto_stopped"), "the stop is notified"
+
+    def test_panic_shortcut_notifies_only_when_something_ran(self, make_app, notifications):
+        app = make_app({"language": "en", "notify_enabled": True})
+
+        app._hk_panic()
+        _settle(app)
+
+        assert notifications == [], "nothing was running: no emergency-stop notification"
+
+    def test_hold_shortcut_pressed_and_released_while_busy_never_starts(self, make_app):
+        app = make_app({"language": "en"})
+        over = [True]
+        app._pointer_over_window = lambda: over[0]
+
+        app._hk_momentary_press()
+        app._hk_momentary_release()
+        _settle(app)
+        over[0] = False
+        app._refresh_state()
+
+        assert app.clicker.auto_running.is_set() is False, "the key is up: nothing to start"
+        assert app.tabs["AutoTab"].auto_var.get() is False, "the checkbox shows 'off'"
+
+    def test_only_the_latest_mouse_event_is_shown(self, make_app):
+        app = make_app({"language": "en"})
+        test_tab = app.tabs["TestTab"]
+
+        for n in range(500):
+            app._on_button_seen(n, n, "Button.left", n % 2 == 0)
+        app._on_button_seen(7, 9, "Button.button9", False)
+        _settle(app)
+
+        assert test_tab.button_var.get() == "Button.button9", "the last event is displayed"
+        assert test_tab.pos_var.get() == "(7, 9)", "with its position"
+        assert test_tab.state_var.get() == app._t("state_released"), "and its state"
+
+    def test_failing_task_does_not_drop_the_following_ones(self, make_app):
+        app = make_app({"language": "en"})
+        ran: list[str] = []
+
+        def fail() -> None:
+            raise RuntimeError("task failed")
+
+        app.post(fail)
+        app.post(lambda: ran.append("next"))
+        with pytest.raises(RuntimeError):
+            app._drain_ui_queue()
+        app._drain_ui_queue()
+
+        assert ran == ["next"], "the task after a failing one runs at the next poll"
+
+    def test_polling_goes_on_after_a_failing_task(self, make_app):
+        app = make_app({"language": "en"})
+        ran: list[str] = []
+
+        def fail() -> None:
+            raise RuntimeError("task failed")
+
+        app.post(fail)
+        _run_tk_for(app, 300)
+        app.post(lambda: ran.append("later"))
+        _run_tk_for(app, 300)
+
+        assert ran == ["later"], "one failing task must not end the polling"
+
+    def test_idle_app_polls_slowly_and_an_active_one_fast(self, make_app):
+        from pyautoclick.ui.constants import UI_QUEUE_IDLE_POLL_MS, UI_QUEUE_POLL_MS
+
+        app = make_app({"language": "en"})
+        delays: list[int] = []
+        real_after = app.root.after
+        app.root.after = lambda ms, *args: (delays.append(ms), real_after(ms, *args))[1]
+
+        app._poll_ui_queue()
+        app.clicker.set_auto(True)
+        app._poll_ui_queue()
+        app.clicker.set_auto(False)
+        app.post(lambda: None)
+        app._poll_ui_queue()
+
+        assert delays == [UI_QUEUE_IDLE_POLL_MS, UI_QUEUE_POLL_MS, UI_QUEUE_POLL_MS], (
+            "slow when idle; fast while auto mode runs and right after a posted task"
+        )
+
+    def test_posted_tasks_run_without_an_explicit_drain(self, make_app):
+        app = make_app({"language": "en"})
+        ran: list[str] = []
+
+        app.post(lambda: ran.append("done"))
+        _run_tk_for(app, 200)
+
+        assert ran == ["done"], "the Tk thread polls the queue by itself"
+
+
+class TestLanguageChangeKeepsTheKeyboardListener:
+    def test_listener_is_not_restarted(self, make_app):
+        app = make_app({"language": "en"})
+        listener = app.hotkey_manager.listener
+
+        app._change_language("fr")
+        app.root.update()
+
+        assert app.hotkey_manager.listener is listener, "keys held must not be forgotten"
+
+    def test_shortcut_labels_are_refilled(self, make_app):
+        app = make_app({"language": "en", "hotkey_auto_toggle": "ctrl++", "hotkey_panic": "<f9>"})
+
+        app._change_language("fr")
+        app.root.update()
+
+        assert "<f9>" in app.status_bar.hotkey_status_var.get(), "valid shortcuts stay listed"
+        assert "ctrl++" not in app.status_bar.hotkey_status_var.get(), "invalid ones stay out"
+        assert "ctrl++" in app.tabs["HotkeysTab"].error_var.get(), "the error is shown again"
+
+    def test_held_hold_shortcut_still_stops_on_release(self, make_app):
+        app = make_app({"language": "en", "hotkey_auto_momentary": "<ctrl>+<f7>"})
+        app._pointer_over_window = lambda: False
+        app.hotkey_manager._on_press("<ctrl_l>")
+        app.hotkey_manager._on_press("<f7>")
+        _settle(app)
+        started = app.clicker.auto_running.is_set()
+
+        app._change_language("fr")
+        app.root.update()
+        app.hotkey_manager._on_release("<f7>")
+
+        assert started is True, "precondition: holding the shortcut clicks"
+        assert app.clicker.auto_running.is_set() is False, "releasing it must stop"
+
+
+class TestClosingTwice:
+    def test_two_shutdown_requests_in_one_poll_close_once(self, make_app, caplog):
+        """Two signals at once (a logout, a closed terminal) each post a shutdown."""
+        app = make_app({"language": "en"})
+        closes: list[bool] = []
+        real_shutdown = app.clicker.shutdown
+        app.clicker.shutdown = lambda: (closes.append(True), real_shutdown())[1]
+
+        app.post(app._on_close)
+        app.post(app._on_close)
+        app._poll_ui_queue()
+
+        assert closes == [True], "the second request must do nothing"
+        assert not [r for r in caplog.records if r.levelname == "ERROR"], "and log no error"
+
+    def test_tasks_posted_after_the_close_are_dropped(self, make_app):
+        app = make_app({"language": "en"})
+        ran: list[str] = []
+
+        app._on_close()
+        app.post(lambda: ran.append("late"))
+        app._poll_ui_queue()
+
+        assert ran == [], "nothing runs on a destroyed window"
+
+    def test_second_direct_close_does_nothing(self, make_app):
+        app = make_app({"language": "en"})
+        closes: list[bool] = []
+        real_shutdown = app.clicker.shutdown
+        app.clicker.shutdown = lambda: (closes.append(True), real_shutdown())[1]
+
+        app._on_close()
+        app._on_close()
+
+        assert closes == [True], "the widgets are gone: a second close must not touch them"
+
+    def test_queue_is_no_longer_polled_once_closed(self, make_app):
+        app = make_app({"language": "en"})
+
+        app._on_close()
+        timers_at_close = app.root.tk.call("after", "info")
+        app._poll_ui_queue()
+
+        assert app.root.tk.call("after", "info") == timers_at_close, (
+            "a closed window must not schedule a new poll"
+        )
+
+
+class TestDuplicateShortcutInTheSettingsFile:
+    """The dialog refuses a combination used twice; a file saved by 0.5.2 or
+    edited by hand may still hold one."""
+
+    @pytest.fixture
+    def app(self, make_app):
+        return make_app(
+            {
+                "language": "en",
+                "hotkey_auto_toggle": "<ctrl>+<shift>+x",
+                "hotkey_auto_momentary": "",
+                "hotkey_panic": "<shift>+<ctrl>+x",
+            }
+        )
+
+    def test_it_is_reported_in_the_shortcuts_tab(self, app):
+        shown = app.tabs["HotkeysTab"].error_var.get()
+
+        assert shown == app._t("combo_in_use", x="<shift>+<ctrl>+x"), "the user is told why"
+
+    def test_it_is_listed_once_in_the_status_bar(self, app):
+        listed = app.status_bar.hotkey_status_var.get()
+
+        assert listed.count("x") == 1, "one combination, one entry"
+
+    def test_message_survives_a_language_change(self, app):
+        app._change_language("fr")
+        app.root.update()
+
+        shown = app.tabs["HotkeysTab"].error_var.get()
+        assert shown == app._t("combo_in_use", x="<shift>+<ctrl>+x"), "shown again, translated"
+
+
+class TestRightToLeftTabRow:
+    def test_tabs_are_aligned_on_the_right(self, make_app):
+        from tkinter import ttk
+
+        from pyautoclick.ui.constants import RTL_NOTEBOOK_STYLE
+
+        app = make_app({"language": "he"})
+
+        assert str(app.notebook.cget("style")) == RTL_NOTEBOOK_STYLE, "RTL uses its own style"
+        assert str(ttk.Style().lookup(RTL_NOTEBOOK_STYLE, "tabposition")) == "ne", (
+            "whose tabs start at the right edge"
+        )

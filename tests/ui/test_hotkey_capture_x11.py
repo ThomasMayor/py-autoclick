@@ -181,7 +181,7 @@ def _layout_restore_command() -> list[str] | None:
 
 def test_captured_combos_fire_on_the_real_listener() -> None:
     if not os.environ.get("DISPLAY"):
-        pytest.skip("needs the X display of xvfb-run")
+        pytest.fail("gui tests need the X display of xvfb-run", pytrace=False)
     restore = _layout_restore_command()
     try:
         result = subprocess.run(

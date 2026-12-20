@@ -5,9 +5,17 @@ from __future__ import annotations
 import tkinter as tk
 from tkinter import ttk
 
-from pyautoclick.ui.constants import POSITION_CAPTURE_DELAY_MS, POSITIONS_LISTBOX_HEIGHT
+from pyautoclick.persistence.settings import Position
+from pyautoclick.ui.colors import MUTED_GRAY
+from pyautoclick.ui.constants import (
+    BUTTON_GAP,
+    POSITION_CAPTURE_DELAY_MS,
+    POSITIONS_LISTBOX_HEIGHT,
+    ROW_PADY,
+    SECTION_PADY,
+)
 from pyautoclick.ui.tabs.base import BaseTab
-from pyautoclick.ui.theme import theme_listbox
+from pyautoclick.ui.theme import keep_foreground, theme_listbox
 from pyautoclick.ui.widgets.tooltip import Tooltip
 
 
@@ -21,14 +29,14 @@ class PositionsTab(BaseTab):
         t = self.t
         SL = self.sticky_label
 
-        ttk.Label(
-            self, text=t("positions_intro"), anchor=self.anchor_label, foreground="gray"
-        ).grid(
+        intro = ttk.Label(self, text=t("positions_intro"), anchor=self.anchor_label)
+        keep_foreground(intro, MUTED_GRAY)
+        intro.grid(
             row=0,
             column=0,
             columnspan=2,
             sticky=SL,
-            pady=(0, 8),
+            pady=(0, ROW_PADY),
         )
 
         self.pos_listbox = tk.Listbox(
@@ -42,6 +50,12 @@ class PositionsTab(BaseTab):
             justify=self.justify,
         )
         theme_listbox(self.pos_listbox, self.ctx.get_theme())
+        # On the tab: a plain Tk widget that was never shown gets no virtual event.
+        self.bind(
+            "<<ThemeChanged>>",
+            lambda _e: theme_listbox(self.pos_listbox, self.ctx.get_theme()),
+            add="+",
+        )
         self.pos_listbox.grid(row=1, column=self.col(0), sticky="nsew")
         sb = ttk.Scrollbar(self, orient="vertical", command=self.pos_listbox.yview)
         sb.grid(row=1, column=self.col(1), sticky="ns")
@@ -49,15 +63,15 @@ class PositionsTab(BaseTab):
         self._refresh()
 
         btns = ttk.Frame(self)
-        btns.grid(row=2, column=0, columnspan=2, sticky="ew", pady=(12, 0))
+        btns.grid(row=2, column=0, columnspan=2, sticky="ew", pady=(SECTION_PADY, 0))
         # In RTL, we still pack from the same anchor side so the visual order
         # of buttons mirrors (Add(3s) | Remove | Clear). There is no immediate
         # "Add": clicking it would always record the button's own position.
         side = self.side("left")
-        gap = (0, 6) if self.is_rtl else (6, 0)
+        gap = (0, BUTTON_GAP) if self.is_rtl else (BUTTON_GAP, 0)
         add = ttk.Button(btns, text=t("btn_add_delayed"), command=self._add_delayed)
         add.pack(side=side)
-        Tooltip(add, t("btn_add_delayed_tip"))
+        Tooltip(add, t("btn_add_delayed_tip"), justify=self.justify)
         ttk.Button(btns, text=t("btn_remove"), command=self._remove).pack(side=side, padx=gap)
         ttk.Button(btns, text=t("btn_clear"), command=self._clear).pack(side=side, padx=gap)
 
@@ -66,11 +80,14 @@ class PositionsTab(BaseTab):
         for i, (x, y) in enumerate(self.clicker.positions, 1):
             self.pos_listbox.insert(tk.END, f"{i:3d}.  x={x}, y={y}")
 
-    def _commit_positions(self) -> None:
-        self.settings.auto_positions = self.clicker.positions
+    def _set_positions(self, positions: list[Position]) -> None:
+        self.settings.auto_positions = positions
+        # Stop first: once the list is empty the engine clicks where the pointer
+        # is, on the button just clicked, and the save takes a while.
+        self.ctx.targets_changed()
+        self.clicker.set_positions(positions)
         self.commit()
         self._refresh()
-        self.ctx.targets_changed()
 
     def _capture_position(self) -> None:
         try:
@@ -78,8 +95,7 @@ class PositionsTab(BaseTab):
             pos = (int(x), int(y))
         except (TypeError, ValueError):
             return
-        self.clicker.add_position(pos)
-        self._commit_positions()
+        self._set_positions([*self.clicker.positions, pos])
 
     def _add_delayed(self) -> None:
         self.ctx.set_status(self.t("status_capture"))
@@ -89,9 +105,9 @@ class PositionsTab(BaseTab):
         sel = self.pos_listbox.curselection()
         if not sel:
             return
-        self.clicker.remove_position(sel[0])
-        self._commit_positions()
+        positions = self.clicker.positions
+        del positions[sel[0]]
+        self._set_positions(positions)
 
     def _clear(self) -> None:
-        self.clicker.clear_positions()
-        self._commit_positions()
+        self._set_positions([])

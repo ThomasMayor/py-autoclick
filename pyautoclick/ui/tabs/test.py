@@ -5,7 +5,17 @@ from __future__ import annotations
 import tkinter as tk
 from tkinter import ttk
 
+from pyautoclick.ui.colors import MUTED_GRAY
+from pyautoclick.ui.constants import (
+    NO_VALUE,
+    TEST_BOX_PADDING,
+    TEST_INTRO_PADY,
+    TEST_ROW_PADY,
+    TEST_VALUE_FONT,
+    TEST_VALUE_PADX,
+)
 from pyautoclick.ui.tabs.base import BaseTab
+from pyautoclick.ui.theme import keep_foreground
 
 
 class TestTab(BaseTab):
@@ -15,35 +25,44 @@ class TestTab(BaseTab):
         t = self.t
         SL = self.sticky_label
         L, C = self.col(0), self.col(1)
-        justify = "right" if self.is_rtl else "left"
 
-        ttk.Label(
-            self, text=t("test_intro"), anchor=self.anchor_label, foreground="gray", justify=justify
-        ).pack(
+        intro = ttk.Label(
+            self,
+            text=t("test_intro"),
             anchor=self.anchor_label,
-            pady=(0, 14),
+            justify=self.justify,
+        )
+        keep_foreground(intro, MUTED_GRAY)
+        intro.pack(
+            anchor=self.anchor_label,
+            pady=(0, TEST_INTRO_PADY),
         )
 
-        box = ttk.LabelFrame(self, text=t("test_box_title"), padding=16)
+        # Title and rows start on the side where reading starts.
+        corner = "ne" if self.is_rtl else "nw"
+        box = ttk.LabelFrame(
+            self, text=t("test_box_title"), padding=TEST_BOX_PADDING, labelanchor=corner
+        )
         box.pack(fill="x")
+        box.grid_anchor(corner)
 
-        self.button_var = tk.StringVar(value="—")
-        self.state_var = tk.StringVar(value="—")
-        self.pos_var = tk.StringVar(value="—")
-        self.cursor_var = tk.StringVar(value="—")
+        self.button_var = tk.StringVar(value=NO_VALUE)
+        self.state_var = tk.StringVar(value=NO_VALUE)
+        self.pos_var = tk.StringVar(value=NO_VALUE)
+        self.cursor_var = tk.StringVar(value=NO_VALUE)
 
         def labeled(parent, r, label_key, var):
             ttk.Label(parent, text=t(label_key), anchor=self.anchor_label).grid(
                 row=r,
                 column=L,
                 sticky=SL,
-                pady=4,
+                pady=TEST_ROW_PADY,
             )
-            ttk.Label(parent, textvariable=var, font=("monospace", 10, "bold")).grid(
+            ttk.Label(parent, textvariable=var, font=TEST_VALUE_FONT).grid(
                 row=r,
                 column=C,
                 sticky=SL,
-                padx=14,
+                padx=TEST_VALUE_PADX,
             )
 
         labeled(box, 0, "label_button", self.button_var)

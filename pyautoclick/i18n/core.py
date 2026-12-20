@@ -11,6 +11,12 @@ templates can reference the number inside plural forms.
 
 Lookup cascade: requested language -> ``en`` -> raw key (with a single warning
 log per missing key).
+
+The system language is the language of *messages*: the environment in gettext
+order (``LANGUAGE``, ``LC_ALL``, ``LC_MESSAGES``, ``LANG``), then what the
+operating system reports. ``LC_CTYPE`` is a character set, not a language.
+Where the user gives a priority list (``LANGUAGE``, the macOS preferred
+languages), the first language we ship is taken, as gettext and macOS do.
 """
 
 from __future__ import annotations
@@ -20,7 +26,9 @@ import locale as _locale_mod
 import logging
 import os
 import re
+import subprocess
 import sys
+from collections.abc import Mapping
 from importlib import resources
 from typing import Any
 
@@ -44,6 +52,11 @@ LANG_LABELS = {
     "he": "עברית",
 }
 _FALLBACK_LANG = "en"
+
+_LANGUAGE_ENV_VARS = ("LANGUAGE", "LC_ALL", "LC_MESSAGES", "LANG")
+_NOT_A_LANGUAGE = frozenset({"", "c", "posix"})
+_MACOS_DEFAULTS = "/usr/bin/defaults"
+_MACOS_DEFAULTS_TIMEOUT_S = 2.0
 
 # Loaded lazily on first use.
 _TABLES: dict[str, dict[str, str]] | None = None
@@ -117,17 +130,76 @@ def _load_tables() -> dict[str, dict[str, str]]:
     return tables
 
 
-def detect_system_language() -> str:
-    """Detect the system language. Falls back to ``"en"``."""
-    loc = ""
+def _language_code(tag: str) -> str:
+    """Language part of a POSIX locale name (``fr_CH.UTF-8``) or a BCP 47 tag (``zh-Hans-CN``)."""
+    return re.split(r"[_.@-]", tag.strip(), maxsplit=1)[0].lower()
+
+
+def _languages_from_environment(environ: Mapping[str, str]) -> list[str]:
+    """Languages of messages named by the environment, most wanted first; empty when it names none.
+
+    The first variable that names a language decides, and only ``LANGUAGE``
+    holds a list (``oc:fr``: Occitan, else French). ``C`` and ``POSIX`` name
+    none (``LC_ALL=C`` is commonly set for sorting only), and the interpreter
+    itself may export ``LC_CTYPE=C.UTF-8`` when ``LANG`` is not usable.
+    """
+    for name in _LANGUAGE_ENV_VARS:
+        value = environ.get(name, "")
+        entries = value.split(":") if name == "LANGUAGE" else [value]
+        codes = [code for code in map(_language_code, entries) if code not in _NOT_A_LANGUAGE]
+        if codes:
+            return codes
+    return []
+
+
+def _languages_from_windows() -> list[str]:
+    """Language of the Windows user locale: a double-clicked app has no ``LANG`` there."""
     try:
-        loc = _locale_mod.getdefaultlocale()[0] or ""
+        name = _locale_mod.getdefaultlocale()[0]
     except (ValueError, OSError):
-        pass
-    if not loc:
-        loc = os.environ.get("LANG", "") or os.environ.get("LC_ALL", "")
-    code = loc.split("_")[0].lower() if loc else ""
-    if code not in LANGUAGES:
+        logger.debug("could not read the Windows user locale", exc_info=True)
+        return []
+    return [_language_code(name)] if name else []
+
+
+def _languages_from_macos() -> list[str]:
+    """Preferred languages of the macOS user, most wanted first; empty when they cannot be read.
+
+    An app started from Finder or the Dock gets no ``LANG``: the setting has to
+    be asked for. ``AppleLanguages`` is the interface language; ``AppleLocale``
+    is the region used for formats.
+    """
+    try:
+        result = subprocess.run(
+            [_MACOS_DEFAULTS, "read", "-g", "AppleLanguages"],
+            stdin=subprocess.DEVNULL,
+            capture_output=True,
+            encoding="utf-8",
+            errors="replace",
+            timeout=_MACOS_DEFAULTS_TIMEOUT_S,
+            check=False,
+        )
+    except (OSError, subprocess.SubprocessError):
+        logger.debug("could not read the macOS preferred languages", exc_info=True)
+        return []
+    if result.returncode != 0:
+        return []
+    return [_language_code(tag) for tag in re.findall(r"[A-Za-z0-9_-]+", result.stdout)]
+
+
+def _languages_from_os() -> list[str]:
+    if sys.platform == "darwin":
+        return _languages_from_macos()
+    if sys.platform == "win32":
+        return _languages_from_windows()
+    return []
+
+
+def detect_system_language() -> str:
+    """Detect the language of the user's messages. Never raises; falls back to ``"en"``."""
+    wanted = _languages_from_environment(os.environ) or _languages_from_os()
+    code = next((code for code in wanted if code in LANGUAGES), None)
+    if code is None:
         return _FALLBACK_LANG
     from pyautoclick.i18n.direction import is_rtl
 

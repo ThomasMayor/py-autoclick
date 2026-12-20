@@ -15,11 +15,14 @@ from pyautoclick import logging_config
 
 @pytest.fixture(autouse=True)
 def _reset_state(tmp_path: Path):
-    """Each test starts with a clean root logger and idempotency flag."""
+    """Each test starts with a clean root logger and idempotency flag, and
+    leaves no handler of its own open (the log file would stay open)."""
     # Save current state
     root = logging.getLogger()
     saved_handlers = root.handlers[:]
     saved_level = root.level
+    quieted = [logging.getLogger(name) for name in ("pynput", "PIL")]
+    saved_quieted_levels = [logger.level for logger in quieted]
     saved_configured = logging_config._configured
     saved_hooks = (sys.excepthook, threading.excepthook)
 
@@ -31,8 +34,13 @@ def _reset_state(tmp_path: Path):
             yield
 
     # Restore
+    for handler in root.handlers:
+        if handler not in saved_handlers:
+            handler.close()
     root.handlers = saved_handlers
     root.level = saved_level
+    for logger, level in zip(quieted, saved_quieted_levels, strict=True):
+        logger.setLevel(level)
     logging_config._configured = saved_configured
     sys.excepthook, threading.excepthook = saved_hooks
 
@@ -49,7 +57,7 @@ def test_configure_logging_creates_log_file(tmp_path: Path) -> None:
     # File handler may buffer; force flush
     for h in logging.getLogger().handlers:
         h.flush()
-    assert (tmp_path / "test.log").exists()
+    assert (tmp_path / "test.log").exists(), "the first record must create the log file"
 
 
 def test_configure_logging_is_idempotent() -> None:
@@ -68,7 +76,7 @@ def test_default_log_level_is_info() -> None:
 
         os.environ.pop("PYAUTOCLICK_LOG_LEVEL", None)
         logging_config.configure_logging()
-    assert logging.getLogger().level == logging.INFO
+    assert logging.getLogger().level == logging.INFO, "without the variable the level is INFO"
 
 
 def test_env_var_overrides_log_level() -> None:
@@ -76,7 +84,7 @@ def test_env_var_overrides_log_level() -> None:
 
     with patch.dict(os.environ, {"PYAUTOCLICK_LOG_LEVEL": "DEBUG"}):
         logging_config.configure_logging()
-    assert logging.getLogger().level == logging.DEBUG
+    assert logging.getLogger().level == logging.DEBUG, "PYAUTOCLICK_LOG_LEVEL=DEBUG must apply"
 
 
 def test_invalid_env_var_falls_back_to_info() -> None:
@@ -85,7 +93,7 @@ def test_invalid_env_var_falls_back_to_info() -> None:
 
     with patch.dict(os.environ, {"PYAUTOCLICK_LOG_LEVEL": "BANANA"}):
         logging_config.configure_logging()
-    assert logging.getLogger().level == logging.INFO
+    assert logging.getLogger().level == logging.INFO, "an unknown level name falls back to INFO"
 
 
 def test_log_to_file_disabled_skips_file_handler(tmp_path: Path) -> None:
@@ -98,12 +106,12 @@ def test_log_to_file_disabled_skips_file_handler(tmp_path: Path) -> None:
 def test_pynput_logger_quieted() -> None:
     """Third-party loggers must not flood our output."""
     logging_config.configure_logging()
-    assert logging.getLogger("pynput").level == logging.WARNING
+    assert logging.getLogger("pynput").level == logging.WARNING, "pynput is limited to warnings"
 
 
-def test_get_log_file_returns_path() -> None:
+def test_get_log_file_returns_path(tmp_path: Path) -> None:
     p = logging_config.get_log_file()
-    assert isinstance(p, Path)
+    assert p == tmp_path / "test.log", "get_log_file returns the file the handler writes to"
 
 
 def test_log_file_io_error_does_not_block_startup(tmp_path: Path) -> None:

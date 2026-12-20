@@ -36,9 +36,10 @@ UI_LANGUAGES = {
 }
 
 
-def write(staging: Path, shots: list[Shot], reports: dict[str, dict[str, Any]]) -> None:
+def write(staging: Path, shots: list[Shot], reports: dict[str, dict[str, Any]], label: str) -> None:
+    """``label`` is the one that names the folder and the archive: see ``version_label``."""
     facts = next(iter(reports.values()))["facts"]
-    manifest = build_manifest(shots, reports, facts)
+    manifest = build_manifest(shots, reports, facts, label)
     (staging / "manifest.json").write_text(
         json.dumps(manifest, indent=2, ensure_ascii=False) + "\n", encoding="utf-8"
     )
@@ -90,19 +91,44 @@ def _search(pattern: str, file: str) -> str:
     return match.group(1)
 
 
+def _app_version() -> str:
+    return _search(r'^__version__ = "(.+)"', "pyautoclick/__init__.py")
+
+
+def _release_tag() -> str:
+    return f"v{_app_version()}"
+
+
+def version_label() -> str:
+    """``v1.2.3`` if the app's code is exactly that tag's, else ``v1.2.3-dev``.
+
+    Work done after a release, before the next version bump, must not replace
+    the screenshots of the released version.
+    """
+    tag = _release_tag()
+    if not _git("tag", "--list", tag):
+        return f"{tag}-dev"
+    changed = _git("diff", "--name-only", tag, "--", "pyautoclick")
+    changed += _git("status", "--porcelain", "--", "pyautoclick")
+    return f"{tag}-dev" if changed else tag
+
+
 def _version_tuple(version: str) -> tuple[int, ...]:
     return tuple(int(part) for part in re.findall(r"\d+", version)[:2])
 
 
 def build_manifest(
-    shots: list[Shot], reports: dict[str, dict[str, Any]], facts: dict[str, str]
+    shots: list[Shot], reports: dict[str, dict[str, Any]], facts: dict[str, str], label: str
 ) -> dict[str, Any]:
+    """``version`` alone would present a ``-dev`` set as the release: the label says which it is."""
     minimum = _search(r'^requires-python = ">=([\d.]+)"', "pyproject.toml")
     unsupported = _version_tuple(facts["python"]) < _version_tuple(minimum)
     return {
         "schema_version": 1,
         "project": "py-autoclick",
-        "version": _search(r'^__version__ = "(.+)"', "pyautoclick/__init__.py"),
+        "version": _app_version(),
+        "label": label,
+        "exact_release": label == _release_tag(),
         "commit": _git("rev-parse", "HEAD"),
         "app_sources_modified": bool(_git("status", "--porcelain", "--", "pyautoclick")),
         "generated_at": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
@@ -234,10 +260,22 @@ def build_readme(manifest: dict[str, Any]) -> str:
     ]
     sizes = sorted({f"{c['width']}x{c['height']}" for c in captures})
     env = manifest["environment"]
+    tag = f"v{manifest['version']}"
     values = {
         "VERSION": manifest["version"],
+        "LABEL": manifest["label"],
+        "RELEASE": (
+            f"the application's code is exactly that of the tag `{tag}`"
+            if manifest["exact_release"]
+            else f"not a release: the application's code differs from the tag `{tag}`, "
+            "or that tag does not exist"
+        ),
         "COMMIT": manifest["commit"],
-        "SOURCES": "modified" if manifest["app_sources_modified"] else "unmodified",
+        "SOURCES": (
+            "with uncommitted changes in the application sources"
+            if manifest["app_sources_modified"]
+            else "no uncommitted change in the application sources"
+        ),
         "DATE": manifest["generated_at"],
         "OS": env["os"],
         "DISPLAY": env["display"],

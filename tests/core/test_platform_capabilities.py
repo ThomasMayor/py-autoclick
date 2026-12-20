@@ -19,19 +19,21 @@ class TestDetect:
     def test_windows(self):
         with patch("sys.platform", "win32"):
             caps = detect()
-        assert caps.os_name == "windows"
-        assert caps.display_server == "windows"
-        assert caps.has_global_hotkeys is True
-        assert caps.has_global_mouse_events is True
-        assert caps.caveats == []
+        assert caps.os_name == "windows", "win32 is reported as windows"
+        assert caps.display_server == "windows", "Windows has one display server"
+        assert caps.has_global_hotkeys is True, "global hotkeys work on Windows"
+        assert caps.has_global_mouse_events is True, "global mouse events work on Windows"
+        assert caps.caveats == [], "Windows has no known limitation"
 
     def test_macos(self):
         with patch("sys.platform", "darwin"):
             caps = detect()
-        assert caps.os_name == "macos"
-        assert caps.display_server == "macos"
-        assert caps.has_global_hotkeys is True
-        assert "macos_accessibility_required" in caps.caveats
+        assert caps.os_name == "macos", "darwin is reported as macos"
+        assert caps.display_server == "macos", "macOS has one display server"
+        assert caps.has_global_hotkeys is True, "global hotkeys work on macOS once permitted"
+        assert "macos_accessibility_required" in caps.caveats, (
+            "the Accessibility permission must be announced"
+        )
 
     def test_linux_x11_via_xdg(self):
         with (
@@ -43,17 +45,17 @@ class TestDetect:
             ),
         ):
             caps = detect()
-        assert caps.os_name == "linux"
-        assert caps.display_server == "x11"
-        assert caps.has_global_hotkeys is True
-        assert caps.caveats == []
+        assert caps.os_name == "linux", "linux is reported as linux"
+        assert caps.display_server == "x11", "XDG_SESSION_TYPE=x11 means X11"
+        assert caps.has_global_hotkeys is True, "global hotkeys work on X11"
+        assert caps.caveats == [], "X11 has no known limitation"
 
     def test_linux_x11_via_display_only(self):
         """If XDG_SESSION_TYPE missing but DISPLAY is set, treat as x11."""
         with patch("sys.platform", "linux"):
             with patch.dict(os.environ, {"DISPLAY": ":0"}, clear=True):
                 caps = detect()
-        assert caps.display_server == "x11"
+        assert caps.display_server == "x11", "DISPLAY alone means X11"
 
     def test_linux_wayland_via_xdg(self):
         with (
@@ -65,12 +67,14 @@ class TestDetect:
             ),
         ):
             caps = detect()
-        assert caps.display_server == "wayland"
+        assert caps.display_server == "wayland", "XDG_SESSION_TYPE=wayland means Wayland"
         assert caps.has_global_hotkeys is False, (
             "Wayland blocks global keyboard hotkeys for security; "
             "this is the conservative assumption"
         )
-        assert "wayland_hotkeys_blocked" in caps.caveats
+        assert "wayland_hotkeys_blocked" in caps.caveats, (
+            "the Wayland hotkey limitation must be announced"
+        )
 
     def test_linux_wayland_via_wayland_display_only(self):
         """If XDG missing but WAYLAND_DISPLAY set, treat as wayland."""
@@ -83,23 +87,33 @@ class TestDetect:
             ),
         ):
             caps = detect()
-        assert caps.display_server == "wayland"
+        assert caps.display_server == "wayland", "WAYLAND_DISPLAY alone means Wayland"
 
     def test_linux_unknown_display_server(self):
         """No XDG, no DISPLAY, no WAYLAND_DISPLAY -> conservative unknown."""
         with patch("sys.platform", "linux"), patch.dict(os.environ, {}, clear=True):
             caps = detect()
-        assert caps.display_server == "unknown"
-        assert caps.has_global_hotkeys is False
-        assert "unknown_display_server" in caps.caveats
+        assert caps.display_server == "unknown", (
+            "no session variable at all: the display server is unknown"
+        )
+        assert caps.has_global_hotkeys is False, (
+            "an unknown display server promises no global hotkeys"
+        )
+        assert "unknown_display_server" in caps.caveats, (
+            "the unknown display server must be announced"
+        )
 
     def test_unknown_os(self):
         with patch("sys.platform", "freebsd"), patch.dict(os.environ, {}, clear=True):
             caps = detect()
-        assert caps.os_name == "freebsd"
-        assert caps.display_server == "unknown"
-        assert caps.has_global_hotkeys is False
-        assert "unknown_os" in caps.caveats
+        assert caps.os_name == "freebsd", "an unsupported platform keeps its sys.platform name"
+        assert caps.display_server == "unknown", (
+            "an unsupported platform has no known display server"
+        )
+        assert caps.has_global_hotkeys is False, (
+            "an unsupported platform promises no global hotkeys"
+        )
+        assert "unknown_os" in caps.caveats, "the unsupported platform must be announced"
 
 
 class TestLogSummary:
@@ -116,7 +130,9 @@ class TestLogSummary:
         )
         with caplog.at_level(logging.INFO, logger="pyautoclick.core.platform_capabilities"):
             log_summary(caps)
-        assert any("platform:" in r.message for r in caplog.records)
+        assert any("platform:" in r.message for r in caplog.records), (
+            "one line starting with 'platform:' must be logged"
+        )
 
 
 def _caps(os_name: str, display_server: str) -> PlatformCapabilities:

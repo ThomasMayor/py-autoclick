@@ -36,7 +36,7 @@ class AutoTab(BaseTab):
             self, text=t("auto_enable"), variable=self.auto_var, command=self._on_auto_toggle
         )
         cbx.grid(row=0, column=0, columnspan=2, sticky=SL, pady=(0, SECTION_PADY))
-        Tooltip(cbx, t("auto_enable_tip"))
+        Tooltip(cbx, t("auto_enable_tip"), justify=self.justify)
 
         # Action
         ttk.Label(self, text=t("label_action"), anchor=self.anchor_label).grid(
@@ -93,7 +93,7 @@ class AutoTab(BaseTab):
             command=self._on_use_positions_change,
         )
         cbp.grid(row=6, column=0, columnspan=2, sticky=SL, pady=(SECTION_PADY, 0))
-        Tooltip(cbp, t("use_positions_tip"))
+        Tooltip(cbp, t("use_positions_tip"), justify=self.justify)
 
     def _int_row(
         self, row: int, *, name: str, label: str, tip: str, step: int, push: Callable[[int], None]
@@ -108,10 +108,6 @@ class AutoTab(BaseTab):
             pady=ROW_PADY,
         )
         var = tk.IntVar(value=getattr(self.settings, name))
-
-        def apply() -> None:
-            self.apply_int_setting(var, name, push)
-
         spin = ttk.Spinbox(
             self,
             from_=bounds.lo,
@@ -119,12 +115,10 @@ class AutoTab(BaseTab):
             increment=step,
             textvariable=var,
             justify=self.justify,
-            command=apply,
         )
         spin.grid(row=row, column=self.col(1), sticky="ew", pady=ROW_PADY)
-        spin.bind("<FocusOut>", lambda _e: apply())
-        spin.bind("<Return>", lambda _e: apply())
-        Tooltip(spin, self.t(tip))
+        self.bind_int_field(spin, var, name, push)
+        Tooltip(spin, self.t(tip), justify=self.justify)
         return var
 
     def _action_labels(self) -> list[str]:
@@ -148,7 +142,9 @@ class AutoTab(BaseTab):
 
     def _on_use_positions_change(self):
         v = self.use_positions_var.get()
-        self.clicker.set_use_positions(v)
         self.settings.auto_use_positions = v
-        self.commit()
+        # Stop first: without positions the engine clicks where the pointer is,
+        # on this checkbox, and the save takes a while.
         self.ctx.targets_changed()
+        self.clicker.set_use_positions(v)
+        self.commit()

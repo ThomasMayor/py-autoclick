@@ -1,11 +1,14 @@
 """Typed, validated settings dataclass with atomic JSON persistence.
 
-Loading never raises: out-of-range numbers are clamped to the nearest bound,
-other invalid fields fall back to their default (each with a warning), and a
-file that exists but cannot be read or parsed is moved aside as
+Loading never raises: out-of-range numbers and saved positions are clamped to
+the nearest bound, other invalid fields fall back to their default (each with a
+warning), and a file that exists but cannot be read or parsed is moved aside as
 ``config.json.corrupt-<timestamp>`` so the next save cannot destroy it. The
 on-disk format carries a ``config_version`` so future schema changes can apply
 migrations on load.
+
+Saving follows a symlinked ``config.json`` (a file kept in a dotfiles
+repository stays a link) and removes the temp files a killed save left behind.
 """
 
 from __future__ import annotations
@@ -13,6 +16,8 @@ from __future__ import annotations
 import json
 import logging
 import os
+import re
+import stat
 import tempfile
 import time
 from dataclasses import asdict, dataclass, field, fields
@@ -20,7 +25,7 @@ from pathlib import Path
 from typing import Any, Literal, get_args
 
 from pyautoclick.core.buttons import ACTION_BUTTONS, TRIGGER_BUTTONS
-from pyautoclick.core.limits import SETTING_BOUNDS
+from pyautoclick.core.limits import POSITION_COORDINATE, SETTING_BOUNDS
 from pyautoclick.paths import CONFIG_DIR, CONFIG_FILE
 from pyautoclick.persistence.migrations import migrate_legacy_data
 
@@ -33,20 +38,27 @@ ThemeName = Literal["dark", "light"]
 
 Position = tuple[int, int]
 
+_TEMP_PREFIX = ".config-"
+_TEMP_SUFFIX = ".tmp"
+# Exactly the names ``tempfile.mkstemp`` builds from the prefix and suffix above.
+_TEMP_NAME_RE = re.compile(rf"{re.escape(_TEMP_PREFIX)}[a-z0-9_]{{8}}{re.escape(_TEMP_SUFFIX)}")
+# A save lasts milliseconds: a temp file this old belongs to a process that died.
+_STALE_TEMP_AGE_S = 3600.0
+
 
 @dataclass(slots=True)
 class Settings:
     # --- versioning (persisted but not user-facing) ---
     config_version: int = CURRENT_CONFIG_VERSION
 
-    # --- mode maintenu ---
+    # --- hold mode ---
     hold_enabled: bool = True
     trigger: str = "button8"
     action: str = "left"
     cps: int = 15
     hold_jitter_ms: int = 0
 
-    # --- mode automatique ---
+    # --- auto mode ---
     auto_action: str = "left"
     auto_interval_ms: int = 100
     auto_press_ms: int = 10
@@ -60,7 +72,7 @@ class Settings:
     hotkey_auto_momentary: str = ""
     hotkey_panic: str = "<ctrl>+<shift>+x"
 
-    # --- divers ---
+    # --- misc ---
     notify_enabled: bool = True
     theme: ThemeName = "dark"
     language: LanguageCode | None = None  # None = detect at first launch
@@ -112,21 +124,27 @@ class Settings:
         return s
 
     def save(self) -> None:
-        """Atomically write to ``CONFIG_FILE``.
+        """Atomically write to ``CONFIG_FILE``, or to its target when it is a symlink.
 
         Writes to a sibling temp file then ``os.replace()`` so a crash mid-write
-        cannot corrupt the existing config.
+        cannot corrupt the existing config. Replacing ``CONFIG_FILE`` itself
+        would turn a symlink into a regular file and leave the linked file
+        stale, so the file replaced is the one the path resolves to.
         """
         CONFIG_DIR.mkdir(parents=True, exist_ok=True)
-        # Temp file in the same dir to keep replace atomic on POSIX
-        fd, tmp_path = tempfile.mkstemp(prefix=".config-", suffix=".tmp", dir=str(CONFIG_DIR))
+        # realpath, not Path.resolve: the latter raises RuntimeError on a link loop (3.11, 3.12).
+        target = Path(os.path.realpath(CONFIG_FILE))
+        # Temp file next to the real file: a rename is atomic only inside one filesystem.
+        fd, tmp_path = tempfile.mkstemp(
+            prefix=_TEMP_PREFIX, suffix=_TEMP_SUFFIX, dir=str(target.parent)
+        )
         replaced = False
         try:
             with os.fdopen(fd, "w", encoding="utf-8") as f:
                 json.dump(asdict(self), f, indent=2, ensure_ascii=False)
                 f.flush()
                 os.fsync(f.fileno())
-            os.replace(tmp_path, CONFIG_FILE)
+            os.replace(tmp_path, target)
             replaced = True
         finally:
             if not replaced:
@@ -134,6 +152,8 @@ class Settings:
                     os.unlink(tmp_path)
                 except OSError:
                     pass
+        for directory in {CONFIG_DIR, target.parent}:
+            _remove_stale_temp_files(directory)
 
 
 # ----------------------------------------------------------------------
@@ -214,7 +234,10 @@ def _validate(name: str, raw: Any) -> Any:  # noqa: PLR0911 — exhaustive switc
         cleaned: list[Position] = []
         for item in raw:
             if isinstance(item, list | tuple) and len(item) == 2 and all(map(_is_int, item)):
-                cleaned.append((item[0], item[1]))
+                position = (POSITION_COORDINATE.clamp(item[0]), POSITION_COORDINATE.clamp(item[1]))
+                if position != tuple(item):
+                    logger.warning("position %r out of range; clamped to %r", item, position)
+                cleaned.append(position)
             else:
                 logger.warning("ignoring invalid position %r (expected [x, y] ints)", item)
         return cleaned
@@ -241,19 +264,44 @@ def _config_version(data: dict[str, Any]) -> int:
 
 
 def _move_aside(path: Path) -> None:
-    """Rename an unreadable config so the next save cannot overwrite it."""
+    """Rename an unreadable config so the next save cannot overwrite it.
+
+    Never raises: up to Python 3.13 ``Path.exists`` itself raises when the
+    directory cannot be searched (EACCES), so it sits inside the ``try`` too.
+    """
     stem = f"{path.name}.corrupt-{time.strftime('%Y%m%d-%H%M%S')}"
     backup = path.with_name(stem)
     n = 1
-    while backup.exists():
-        backup = path.with_name(f"{stem}-{n}")
-        n += 1
     try:
+        while backup.exists():
+            backup = path.with_name(f"{stem}-{n}")
+            n += 1
         os.replace(path, backup)
     except OSError:
         logger.exception("could not move unreadable config %s aside", path)
     else:
         logger.warning("unreadable config kept as %s", backup)
+
+
+def _remove_stale_temp_files(directory: Path) -> None:
+    """Delete the temp files a killed ``save()`` left in ``directory``. Never raises.
+
+    Only regular files with the exact name shape of our own temp files, and
+    old enough that no save still running can own them: a younger one may
+    belong to a save in progress, and anything else is not ours to delete.
+    """
+    oldest_kept = time.time() - _STALE_TEMP_AGE_S
+    try:
+        with os.scandir(directory) as entries:
+            for entry in entries:
+                if not _TEMP_NAME_RE.fullmatch(entry.name):
+                    continue
+                info = entry.stat(follow_symlinks=False)
+                if stat.S_ISREG(info.st_mode) and info.st_mtime < oldest_kept:
+                    os.unlink(entry.path)
+                    logger.info("removed stale temp file %s", entry.path)
+    except OSError:
+        logger.debug("could not clean stale temp files in %s", directory, exc_info=True)
 
 
 # ----------------------------------------------------------------------

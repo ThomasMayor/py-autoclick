@@ -9,18 +9,25 @@ pynput reports it on this platform (see ``key_token``).
 
 from __future__ import annotations
 
+import logging
 import sys
 import tkinter as tk
 from collections.abc import Callable
 from tkinter import ttk
 from typing import Protocol
 
+from pyautoclick.core.hotkeys import parse_combo
 from pyautoclick.ui.constants import (
+    CAPTURE_DIALOG_FONT,
     CAPTURE_DIALOG_GEOMETRY,
     CAPTURE_DIALOG_PADDING,
+    CAPTURE_GRAB_ATTEMPTS,
+    CAPTURE_GRAB_RETRY_MS,
     CAPTURE_RELEASE_GRACE_MS,
     CAPTURE_RELEASE_TIMEOUT_MS,
 )
+
+logger = logging.getLogger(__name__)
 
 # Mapping tk keysym -> pynput token
 _KEYSYM_MAP = {
@@ -46,6 +53,9 @@ _KEYSYM_MAP = {
 }
 for _i in range(1, 25):
     _KEYSYM_MAP[f"F{_i}"] = f"<f{_i}>"
+
+# Tk's answer when X refuses a grab because the window is not on screen yet.
+_GRAB_NOT_VIEWABLE = "not viewable"
 
 _MODIFIER_KEYSYMS = {
     "Control_L",
@@ -232,21 +242,43 @@ def capture_hotkey_dialog(
     prompt: str,
     in_progress_tpl: str,
     unknown_tpl: str,
-) -> None:
-    """Open a modal dialog. Calls ``on_done(combo_str | None)`` once, when it closes."""
-    _CaptureDialog(
+    opened_by_keycode: int | None = None,
+    on_unavailable: Callable[[], None] | None = None,
+) -> Callable[[tk.Event], None]:
+    """Open a modal dialog. Calls ``on_done(combo_str | None)`` once, when it closes.
+
+    ``opened_by_keycode`` is the Tk keycode of the key whose press opened the
+    dialog (Space on a focused button), if any. That key may be released, or
+    repeat, before the dialog has the focus: pass the key events the opening
+    widget receives meanwhile, presses and releases, to the returned handler.
+
+    ``on_unavailable`` is called, after ``on_done(None)``, when the dialog
+    closed because it could not become modal (another application holds the
+    pointer).
+    """
+    dialog = _CaptureDialog(
         parent,
         on_done,
         title=title,
         prompt=prompt,
         in_progress_tpl=in_progress_tpl,
         unknown_tpl=unknown_tpl,
+        opened_by_keycode=opened_by_keycode,
+        on_unavailable=on_unavailable,
     )
+    return dialog.key_event_elsewhere
 
 
 class _CaptureDialog:
     """A recorded combo is reported after its key is released: applied earlier,
-    the new shortcut would fire on the auto-repeat of the key still held."""
+    the new shortcut would fire on the auto-repeat of the key still held.
+
+    For the same reason the key that opened the dialog is not listened to
+    until it is up: still held, its auto-repeat would be recorded. It counts as
+    up after a release that no press follows within the grace period, or when
+    it stops repeating (the release went to another window). The dialog does
+    not close before: the repeat would press the button again and reopen it.
+    """
 
     def __init__(
         self,
@@ -257,8 +289,11 @@ class _CaptureDialog:
         prompt: str,
         in_progress_tpl: str,
         unknown_tpl: str,
+        opened_by_keycode: int | None = None,
+        on_unavailable: Callable[[], None] | None = None,
     ) -> None:
         self._on_done = on_done
+        self._on_unavailable = on_unavailable
         self._prompt = prompt
         self._in_progress_tpl = in_progress_tpl
         self._unknown_tpl = unknown_tpl
@@ -266,16 +301,19 @@ class _CaptureDialog:
         self._recorded: str | None = None
         self._recorded_keycode = 0
         self._closing: str | None = None  # id of the pending close
+        self._opening_keycode = opened_by_keycode
+        self._opening_key_up: str | None = None  # id of the pending "that key is up"
 
         self._win = win = tk.Toplevel(parent)
         win.title(title)
         win.geometry(CAPTURE_DIALOG_GEOMETRY)
         win.resizable(False, False)
         win.transient(parent)
-        win.grab_set()
         self._windowing_system = str(win.tk.call("tk", "windowingsystem"))
 
-        self._label = ttk.Label(win, text=prompt, anchor="center", font=("", 10), justify="center")
+        self._label = ttk.Label(
+            win, text=prompt, anchor="center", font=CAPTURE_DIALOG_FONT, justify="center"
+        )
         self._label.pack(
             fill="both",
             expand=True,
@@ -288,20 +326,60 @@ class _CaptureDialog:
         win.bind("<Destroy>", self._on_destroy)
         win.protocol("WM_DELETE_WINDOW", lambda: self._finish(None))
         win.focus_force()
+        if opened_by_keycode is not None:
+            self._opening_key_up_in(CAPTURE_RELEASE_TIMEOUT_MS)
+        self._grab_attempts = CAPTURE_GRAB_ATTEMPTS
+        self._grab_retry: str | None = None
+        self._take_grab()
+
+    def _take_grab(self) -> None:
+        self._grab_retry = None
+        try:
+            self._win.grab_set()
+            return
+        except tk.TclError as exc:
+            refusal = str(exc)
+        self._grab_attempts -= 1
+        # Only a window not shown yet is worth another try. For a pointer that
+        # another application holds, Tk has already waited a second, blocking.
+        if _GRAB_NOT_VIEWABLE in refusal and self._grab_attempts > 0:
+            self._grab_retry = self._win.after(CAPTURE_GRAB_RETRY_MS, self._take_grab)
+            return
+        logger.warning("the capture dialog could not take the grab (%s); closing it", refusal)
+        self._finish(None)
+        if self._on_unavailable is not None:
+            self._on_unavailable()
 
     def _finish(self, combo: str | None) -> None:
         if self._done:
             return
         self._done = True
-        if self._closing is not None:
-            self._win.after_cancel(self._closing)
+        for pending in (self._closing, self._opening_key_up, self._grab_retry):
+            if pending is not None:
+                self._win.after_cancel(pending)
         self._win.destroy()
         self._on_done(combo)
 
     def _close_in(self, delay_ms: int) -> None:
         if self._closing is not None:
             self._win.after_cancel(self._closing)
-        self._closing = self._win.after(delay_ms, lambda: self._finish(self._recorded))
+        self._closing = self._win.after(delay_ms, self._close)
+
+    def _close(self) -> None:
+        self._closing = None
+        if self._opening_keycode is None:
+            self._finish(self._recorded)
+
+    def _opening_key_up_in(self, delay_ms: int) -> None:
+        if self._opening_key_up is not None:
+            self._win.after_cancel(self._opening_key_up)
+        self._opening_key_up = self._win.after(delay_ms, self._listen_to_opening_key)
+
+    def _listen_to_opening_key(self) -> None:
+        self._opening_key_up = None
+        self._opening_keycode = None
+        if self._recorded is not None and self._closing is None:
+            self._finish(self._recorded)
 
     def _show_held(self, event: tk.Event, *, pressed: bool) -> None:
         mods = held_modifiers(
@@ -313,26 +391,45 @@ class _CaptureDialog:
     def _on_press(self, event: tk.Event) -> None:
         if event.keysym == "Escape":
             self._finish(None)
+        elif event.keycode == self._opening_keycode:
+            self._opening_key_up_in(CAPTURE_RELEASE_TIMEOUT_MS)
         elif self._recorded is not None:
             self._close_in(CAPTURE_RELEASE_TIMEOUT_MS)
         elif event.keysym in _MODIFIER_KEYSYMS:
             self._show_held(event, pressed=True)
-        elif (token := key_token(event, self._windowing_system)) is None:
+        elif (combo := self._combo(event)) is None:
             self._label.config(text=self._unknown_tpl.format(x=event.keysym))
         else:
-            mods = modifiers_from_state(int(event.state), self._windowing_system)
-            self._recorded = "+".join([*mods, token])
+            self._recorded = combo
             self._recorded_keycode = event.keycode
             self._label.config(text=self._recorded)
             self._close_in(CAPTURE_RELEASE_TIMEOUT_MS)
 
+    def _combo(self, event: tk.Event) -> str | None:
+        """The combo of a key press, or ``None`` if the hotkey listener of this
+        system could not match it (``<f21>`` on X11, ``<insert>`` on macOS)."""
+        token = key_token(event, self._windowing_system)
+        if token is None:
+            return None
+        mods = modifiers_from_state(int(event.state), self._windowing_system)
+        combo = "+".join([*mods, token])
+        return combo if parse_combo(combo) is not None else None
+
     def _on_release(self, event: tk.Event) -> None:
-        if self._recorded is not None:
+        if event.keycode == self._opening_keycode:
+            self._opening_key_up_in(CAPTURE_RELEASE_GRACE_MS)
+        elif self._recorded is not None:
             # Not on a modifier's release: the key still held may be a shortcut too.
             if event.keycode == self._recorded_keycode:
                 self._close_in(CAPTURE_RELEASE_GRACE_MS)
         elif event.keysym in _MODIFIER_KEYSYMS:
             self._show_held(event, pressed=False)
+
+    def key_event_elsewhere(self, event: tk.Event) -> None:
+        if self._done or event.keycode != self._opening_keycode:
+            return
+        pressed = event.type == tk.EventType.KeyPress
+        self._opening_key_up_in(CAPTURE_RELEASE_TIMEOUT_MS if pressed else CAPTURE_RELEASE_GRACE_MS)
 
     def _on_destroy(self, event: tk.Event) -> None:
         if event.widget is self._win:

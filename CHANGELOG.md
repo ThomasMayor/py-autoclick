@@ -7,6 +7,165 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.5.3] — 2026-12-21
+
+### Fixed
+- **Hold mode could keep clicking after the trigger was released.** At a high
+  click rate with the pointer over one of the app's own controls (200 clicks
+  per second on the theme button: hundreds of clicks after the release), or
+  whenever the window was busy, the release was processed late. The trigger is
+  now handled before anything else, and the mouse and keyboard listeners no
+  longer wait for the window.
+- **On Linux, a shortcut using Alt could fire without Alt.** After Alt+Shift
+  with Alt released first (the usual layout-switch gesture), Alt was still
+  considered pressed: a plain `k` then triggered `<alt>+k` in any application.
+  A shortcut recorded as Shift, then Alt, then a key never fired. The same
+  applied to Tab, Print Screen and Pause pressed or released while Shift was
+  held, and to Shift itself with the layout-switch options (`grp:alt_shift_toggle`)
+  or with `shift:both_capslock`: after any Shift press, Ctrl+E alone fired the
+  default `Ctrl+Shift+E`. In doubt about which key went up, the app now forgets
+  every pressed key. The price: when AltGr, a layout-switch key, or Caps Lock
+  with Shift held is released, the keys still held count as released until
+  they are pressed again. A hold-to-click shortcut held at that moment stops,
+  and a shortcut whose modifiers were kept down is missed. With the two
+  options above this happens at each Shift release: release every key between
+  two shortcuts.
+- **A toggle shortcut held down could run twice**, starting auto mode then
+  stopping it, when another modifier (Alt, Super) was tapped while its keys
+  were held past the key-repeat delay.
+- **The emergency stop could wait for a busy window** when another shortcut
+  had been pressed just before it. Every shortcut that stops something (toggle
+  off, release of the hold-to-click shortcut, emergency stop) now acts on the
+  engine at once; a start requested before a stop is dropped.
+- **Closing the terminal the app was started from could leave a mouse button
+  held down.** SIGHUP is now handled like Ctrl+C and SIGTERM.
+- **Ctrl+C, `kill` or a logout could be ignored when it arrived at the very
+  moment the app wrote a line to its log.** The app kept running, and a button
+  held by auto mode stayed held. The signal is now always acted on.
+- **Holding Space on a "Capture" button recorded Space as the shortcut.** Held
+  for about half a second, the key repeated into the dialog and was saved: from
+  then on, every Space typed in any application started or stopped auto mode.
+  The dialog now ignores the key that opened it until it is released, also
+  when it had to wait for a mouse held by another application.
+- **The same combination could be recorded for two actions.** With the toggle
+  shortcut equal to the emergency stop, each press started auto mode and
+  stopped it at once. Such a combination is now refused with a message, and the
+  previous one is kept. One already present in the settings file is reported
+  in the Shortcuts tab.
+- **The "Capture" button did nothing when a mouse button was down at that
+  instant**, as during each click of auto mode. The dialog now opens and
+  becomes modal as soon as it can. When another application holds the mouse
+  (a button held down in its window, an open menu), the dialog cannot open:
+  the Shortcuts tab now says so.
+- **A key the system cannot use as a shortcut could be recorded**, then
+  reported as invalid: F21 to F24 on Linux; Insert, Pause, Print Screen, Num
+  Lock and F21 to F24 on macOS (from pynput's key list, not checked on a Mac).
+  The dialog now says "Unrecognized key".
+- **A number typed in a field was not used until Enter or a click elsewhere.**
+  Started by a shortcut right after typing, auto mode ran at the old rate while
+  the field showed the new one. A typed number is now applied after a short
+  pause, before auto mode starts, and when the window is closed. While auto
+  mode runs it waits for Enter, a click elsewhere or the stop, so a half-typed
+  number never changes the clicks in progress.
+- **A number typed with a leading zero was read in base eight** with Tk 8.6
+  ("0500" gave 320).
+- **Unticking "Cycle through positions" while auto mode was running could click
+  the checkbox itself** and tick it again. Auto mode is now stopped first. Same
+  for "Remove" and "Clear" in the Positions tab.
+- **The selected row of the Positions list became invisible** after a language
+  change, or after switching the theme twice. One could not see which position
+  "Remove" would delete.
+- **With Tk 9, the red error text, the amber warning and the gray texts took
+  the plain text colour** at start and after each theme change.
+- **At its minimum size, the window cut off the last option of the Auto tab**,
+  in every language. Every tab now fits the minimum window in the 11 languages.
+- **The status bar could cut the emergency-stop shortcut** when the status
+  text was long, even at the default window size. The status text is now the
+  part that is shortened (its tooltip shows it in full); the click counter and
+  the emergency stop always stay in sight.
+- **Arabic and Hebrew: the box of the Test tab and the tooltips were not
+  mirrored.**
+- **A long tooltip could be wider than the window.** Tooltips now wrap.
+- **A capture dialog that could not open left an empty window behind**, one
+  per press, and holding Space on the button froze the window for about a
+  second per key repeat. The dialog now closes after about a second, the
+  Shortcuts tab says why, and the repeats of a held Space are dropped: a key
+  still held asks again once a second, until it is released.
+- **A hold-to-click shortcut held during a language change or while another
+  shortcut was recorded kept auto mode running** after the keys were released.
+- **Starting the app twice in a row showed "already running"** instead of
+  bringing the first window forward, when the second launch came while the
+  first was still starting.
+- **On macOS, the app opened from Finder or the Dock always started in
+  English.** An app started that way receives no language from its
+  environment. The language is now read from the macOS settings: the first
+  preferred language the app is translated in (not checked on a real Mac).
+- **On Linux, the language of the interface could differ from the language of
+  the desktop.** With French as language and English regional formats
+  (`LANGUAGE=fr`, or `LC_MESSAGES`), the app started in English. The language
+  is now read like other programs do: `LANGUAGE`, then `LC_ALL`, `LC_MESSAGES`,
+  `LANG`. In a list such as `oc:fr`, the first language the app is translated
+  in is used.
+- **The app did not start when its settings folder could not be opened**
+  (folder without access rights, Python 3.11 to 3.13). It now starts with the
+  default settings.
+- **Saving replaced a symlinked `config.json` by a regular file**, so a
+  settings file kept in a dotfiles folder was no longer updated. The linked
+  file is now written and the link is kept.
+- **A save interrupted by a crash left a hidden `.config-….tmp` file behind.**
+  Such files are now removed once they are more than an hour old.
+- **A saved position beyond ±32767 stopped auto mode with "input error".** Such
+  a position (possible only by editing `config.json`) is now brought back into
+  range when the settings are loaded; the other positions are kept.
+- **The tooltip of the notification option described Linux only**, on every
+  system. It now says what each system needs.
+- **The macOS permission warning named Accessibility only.** Shortcuts and the
+  hold trigger also need Input Monitoring; the warning now names both.
+- French: the macOS permission warning now uses "vous", like the rest of the
+  interface.
+- **On Linux, `pipx install pyautoclick` failed on a machine without a C
+  compiler, and the README did not say why.** The install compiles `evdev`, a
+  dependency of pynput. The README now lists the system packages to install
+  first. The standalone binary needs none of them.
+- **With a Python that ships Tk 9, the app could not start if an sv-ttk older
+  than 2.6.1 was already installed.** The package now requires 2.6.1 or newer.
+- **On PyPI, the licence field held the whole text of the GPL, and two links
+  of the README were dead.** The licence is now declared as `GPL-3.0-or-later`.
+
+### Changed
+- **Default window size 940×460 → 940×520, minimum 880×400 → 880×480**, so
+  the tallest tab fits in every language with room for larger system fonts.
+- The settings file is no longer rewritten when a field is confirmed or left
+  with an unchanged value.
+- Adding or removing a position restarts the cycle at the first position.
+- Numeric fields accept plain digits only (`1_000`, `+5` or `1e3` are refused).
+- A tap of the hold-to-click shortcut shorter than about a tenth of a second
+  may give no click: starting waits for the window, which looks at its queue
+  ten times per second when idle. Holding the shortcut works as before, and
+  releasing it still stops at once.
+- Tests: the stops that depend on thread timing are now tested against the
+  real pynput under Xvfb; the fixes of 0.5.0 to 0.5.2 that had no test got one,
+  each checked against a deliberately broken copy of the code. Coverage is
+  measured only when asked for (`pytest --cov`, as CI does), so running a few
+  test files no longer fails on the coverage gate. With
+  `PYAUTOCLICK_GUI_TESTS=1` and no display, the window tests now fail instead
+  of being skipped.
+- The typed core is checked with every `mypy --strict` rule.
+- **Windows: a hidden PowerShell was started for every notification, even
+  without the BurntToast module.** The app now notices once per session that
+  the module is missing and stops starting PowerShell.
+- The source archive on PyPI no longer contains the README banner image.
+
+### Security
+- **Notification texts were inserted into a small script on macOS and
+  Windows.** A quote or a backslash in a translation could have cut the text or
+  been read as a command; on Linux a text starting with `-` was read as an
+  option. Title and message are now passed as plain data on the three systems.
+  No shipped translation could trigger this.
+- Windows: the channel a second launch uses to bring the window forward now
+  requires a token stored in the user's own files. Before, any local program
+  could raise the window (not validated on real hardware).
+
 ## [0.5.2] — 2026-12-20
 
 ### Fixed

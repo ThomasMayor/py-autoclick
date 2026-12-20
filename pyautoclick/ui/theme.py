@@ -54,22 +54,43 @@ def _style_links(dark: bool) -> None:
         pass
 
 
+def keep_foreground(label: ttk.Label, color: str) -> None:
+    """Give a label a text colour of its own that survives theme changes.
+
+    On Tk 9, sv-ttk's palette pass rewrites the ``foreground`` of every widget
+    at each theme change (the first one included); the widget gets the event
+    after that pass.
+    """
+
+    def apply(_event: tk.Event | None = None) -> None:
+        label.configure(foreground=color)
+
+    apply()
+    label.bind("<<ThemeChanged>>", apply, add="+")
+
+
 def theme_listbox(lb: tk.Listbox, theme_name: str) -> None:
-    """Align a tk.Listbox (non-ttk) on the active ttk theme colors."""
+    """Align a tk.Listbox (non-ttk) on the active ttk theme colors.
+
+    The selection colors are fixed: sv-ttk has no style to read them from (once
+    a theme is applied, the lookup of a missing option answers the window
+    background, which made the selected row invisible). sv-ttk also recolors
+    plain Tk widgets after each theme change: call this again on the
+    ``<<ThemeChanged>>`` of a ttk ancestor.
+    """
     style = ttk.Style()
     is_dark = theme_name == "dark"
     fb_bg = DARK_BG if is_dark else LIGHT_BG
     fb_fg = DARK_FG if is_dark else LIGHT_FG
     bg = style.lookup("TEntry", "fieldbackground") or style.lookup("TFrame", "background") or fb_bg
     fg = style.lookup("TEntry", "foreground") or style.lookup("TLabel", "foreground") or fb_fg
-    sel_bg = style.lookup("Accent.TButton", "background") or ACCENT_BLUE
     lb.configure(
         background=bg,
         foreground=fg,
-        selectbackground=sel_bg,
+        selectbackground=ACCENT_BLUE,
         selectforeground=SELECTION_FG,
         highlightbackground=bg,
-        highlightcolor=sel_bg,
+        highlightcolor=ACCENT_BLUE,
     )
 
 

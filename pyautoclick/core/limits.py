@@ -3,7 +3,8 @@
 The UI derives its spinbox ranges and clamps from here, ``Settings.load``
 clamps out-of-range values to the nearest bound, and the engine setters clamp
 again as a last line of defence (a huge value would make ``Condition.wait``
-overflow on a loop thread).
+overflow on a loop thread). Saved pointer positions are clamped on load to
+``POSITION_COORDINATE``.
 """
 
 from __future__ import annotations
@@ -33,6 +34,10 @@ AUTO_INTERVAL_MS: Final = Bounds(1, 600_000)
 AUTO_PRESS_MS: Final = Bounds(0, 60_000)
 AUTO_JITTER_MS: Final = Bounds(0, 60_000)
 AUTO_CLICK_LIMIT: Final = Bounds(0, 10_000_000)
+
+# The X11 protocol carries pointer coordinates as signed 16-bit integers: beyond
+# this range the move raises instead of being clamped to the screen edge.
+POSITION_COORDINATE: Final = Bounds(-32_768, 32_767)
 
 SETTING_BOUNDS: Final[dict[str, Bounds]] = {
     "cps": CPS,

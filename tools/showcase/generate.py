@@ -1,11 +1,12 @@
-"""Regenerate the official screenshots in ``docs/showcase``.
+"""Generate the official screenshots in ``docs/showcase/<version>``.
 
 Each screenshot is the real app, started on a private Xvfb server with a
 throwaway home and configuration. Nothing reaches the desktop session: the
 child processes get an environment built from scratch, without the session's
 display, D-Bus address or directories.
 
-Usage, requirements and limits: see ``docs/showcase/README.md``.
+Usage, requirements and limits: see "Regenerating" in ``README.template.md``,
+the template of the generated README (its ``@NAME@`` marks are filled in then).
 """
 
 from __future__ import annotations
@@ -20,6 +21,7 @@ import signal
 import subprocess
 import sys
 import tempfile
+import threading
 import time
 from collections.abc import Iterator
 from concurrent.futures import ThreadPoolExecutor
@@ -27,6 +29,7 @@ from contextlib import contextmanager
 from dataclasses import dataclass
 from importlib.util import find_spec
 from pathlib import Path
+from types import FrameType
 from typing import Any
 
 import catalog
@@ -38,6 +41,8 @@ REPO = HERE.parents[1]
 REQUIRED_TOOLS = ("Xvfb", "mutter", "dbus-run-session", "fc-match", "fc-list", "git")
 SCENE_TIMEOUT_S = 120
 START_TIMEOUT_S = 20
+STOP_SIGNALS = (signal.SIGINT, signal.SIGTERM, signal.SIGHUP)
+STOP_POLL_S = 0.1
 
 
 @dataclass(frozen=True)
@@ -68,6 +73,54 @@ def planned_shots() -> list[Shot]:
 
 
 # ---------------------------------------------------------------------------
+# Interruption
+# ---------------------------------------------------------------------------
+
+
+class Interrupted(BaseException):
+    """A stop signal reached the generator. Like KeyboardInterrupt, not an Exception."""
+
+    def __init__(self, signum: int) -> None:
+        super().__init__(signal.Signals(signum).name)
+        self.signum = signum
+
+
+@contextmanager
+def stop_on_signals() -> Iterator[threading.Event]:
+    """Turn the first SIGINT, SIGTERM or SIGHUP into ``Interrupted`` in the main thread.
+
+    A generator killed outright would leave its Xvfb servers, Mutter and scenes
+    running: unwinding stops them. The event tells the worker threads to give
+    up. Later signals are ignored, so that this cleanup always completes.
+
+    A signal the caller already ignores stays ignored: under ``nohup``, or as a
+    background job of a script, the run must survive the hangup or interrupt.
+    """
+    stop = threading.Event()
+
+    def on_signal(signum: int, _frame: FrameType | None) -> None:
+        if not stop.is_set():
+            stop.set()
+            raise Interrupted(signum)
+
+    previous = {
+        sig: signal.signal(sig, on_signal)
+        for sig in STOP_SIGNALS
+        if signal.getsignal(sig) != signal.SIG_IGN
+    }
+    try:
+        yield stop
+    finally:
+        for sig, handler in previous.items():
+            signal.signal(sig, handler)
+
+
+def _give_up_if(stop: threading.Event) -> None:
+    if stop.is_set():
+        raise RuntimeError("stopped by a signal")
+
+
+# ---------------------------------------------------------------------------
 # Isolation
 # ---------------------------------------------------------------------------
 
@@ -95,7 +148,7 @@ def isolated_environment(sandbox: Path, deps: Path | None) -> dict[str, str]:
     }
 
 
-def _stop_group(process: subprocess.Popen[bytes]) -> None:
+def _stop_group(process: subprocess.Popen[Any]) -> None:
     """Stop a process started in its own session, with everything it started."""
     for sig in (signal.SIGTERM, signal.SIGKILL):
         try:
@@ -153,7 +206,9 @@ def private_display(env: dict[str, str]) -> Iterator[Any]:
 
 
 @contextmanager
-def window_manager(env: dict[str, str], connection: Any, theme: str) -> Iterator[None]:
+def window_manager(
+    env: dict[str, str], connection: Any, theme: str, stop: threading.Event
+) -> Iterator[None]:
     """Run Mutter on the private display, on its own private D-Bus bus.
 
     Its window frames follow the GTK theme: a dark desktop for the dark app theme.
@@ -176,7 +231,8 @@ def window_manager(env: dict[str, str], connection: Any, theme: str) -> Iterator
         while connection.screen().root.get_full_property(atom, 0) is None:
             if time.monotonic() > end or process.poll() is not None:
                 raise RuntimeError("Mutter did not start")
-            time.sleep(0.1)
+            _give_up_if(stop)
+            time.sleep(STOP_POLL_S)
         yield
     finally:
         _stop_group(process)
@@ -187,33 +243,60 @@ def window_manager(env: dict[str, str], connection: Any, theme: str) -> Iterator
 # ---------------------------------------------------------------------------
 
 
-def take(shot: Shot, output: Path, deps: Path | None) -> dict[str, Any]:
+def take(shot: Shot, output: Path, deps: Path | None, stop: threading.Event) -> dict[str, Any]:
     """Run one scene on a fresh display and home; return what it reported."""
+    _give_up_if(stop)
     with tempfile.TemporaryDirectory(prefix="pyautoclick-showcase-") as tmp:
         env = isolated_environment(Path(tmp), deps)
         command = [sys.executable, "-s", str(HERE / "scene.py")]
         command += [shot.scene.key, shot.language, shot.theme, str(output)]
         with private_display(env) as connection:
             if shot.scene.needs_window_manager:
-                with window_manager(env, connection, shot.theme):
-                    return _run_scene(command, env)
-            return _run_scene(command, env)
+                with window_manager(env, connection, shot.theme, stop):
+                    return _run_scene(command, env, stop)
+            return _run_scene(command, env, stop)
 
 
-def _run_scene(command: list[str], env: dict[str, str]) -> dict[str, Any]:
-    result = subprocess.run(
-        command, env=env, capture_output=True, text=True, timeout=SCENE_TIMEOUT_S, check=False
-    )
-    if result.returncode != 0:
-        raise RuntimeError(f"scene failed: {' '.join(command[2:])}\n{result.stderr}")
-    report: dict[str, Any] = json.loads(result.stdout.strip().splitlines()[-1])
+def _run_scene(command: list[str], env: dict[str, str], stop: threading.Event) -> dict[str, Any]:
+    """Run the scene in its own session: a terminal's Ctrl+C reaches the generator only."""
+    _give_up_if(stop)
+    with subprocess.Popen(
+        command,
+        env=env,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
+        text=True,
+        start_new_session=True,
+    ) as scene:
+        try:
+            stdout, stderr = _scene_output(scene, stop)
+        finally:
+            # Once reaped, its process group id could belong to another process.
+            if scene.poll() is None:
+                _stop_group(scene)
+    if scene.returncode != 0:
+        raise RuntimeError(f"scene failed: {' '.join(command[2:])}\n{stderr}")
+    report: dict[str, Any] = json.loads(stdout.strip().splitlines()[-1])
     return report
+
+
+def _scene_output(scene: subprocess.Popen[str], stop: threading.Event) -> tuple[str, str]:
+    end = time.monotonic() + SCENE_TIMEOUT_S
+    while True:
+        try:
+            return scene.communicate(timeout=STOP_POLL_S)
+        except subprocess.TimeoutExpired:
+            _give_up_if(stop)
+            if time.monotonic() > end:
+                raise
 
 
 def check_requirements() -> None:
     missing = [tool for tool in REQUIRED_TOOLS if not shutil.which(tool)]
     if missing:
-        raise SystemExit(f"missing tools: {', '.join(missing)} (see docs/showcase/README.md)")
+        raise SystemExit(
+            f"missing tools: {', '.join(missing)} (see tools/showcase/README.template.md)"
+        )
     # find_spec, not import: importing pynput would open the desktop's display.
     absent = [m for m in ("PIL", "Xlib", "pynput", "sv_ttk") if find_spec(m) is None]
     if absent:
@@ -226,9 +309,11 @@ def check_requirements() -> None:
 
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--output", type=Path, default=REPO / "docs" / "showcase")
     parser.add_argument(
-        "--archive", type=Path, default=REPO / "build" / "py-autoclick-showcase.zip"
+        "--output",
+        type=Path,
+        default=REPO / "docs" / "showcase",
+        help="directory that receives the version's folder and archive",
     )
     parser.add_argument(
         "--deps",
@@ -247,21 +332,31 @@ def main() -> None:
 
     import deliverables
 
+    label = deliverables.version_label()
+    folder = args.output / label
+    bundle = args.output / f"py-autoclick-showcase-{label}.zip"
     shots = planned_shots()
-    with tempfile.TemporaryDirectory(prefix="pyautoclick-showcase-out-") as tmp:
-        staging = Path(tmp)
-        with ThreadPoolExecutor(max_workers=args.jobs) as pool:
-            results = pool.map(lambda shot: take(shot, staging / shot.path, deps), shots)
-            reports = {}
-            for shot, report in zip(shots, results, strict=True):
-                reports[shot.path] = report
-                logger.info("%s %s", shot.path, report["size"])
-                if report["clipped"]:
-                    logger.warning("    clipped by the app's layout: %s", report["clipped"])
-        deliverables.write(staging, shots, reports)
-        deliverables.install(staging, args.output)
-    deliverables.archive(args.output, args.archive)
-    logger.info("done: %s and %s", args.output, args.archive)
+    try:
+        with (
+            stop_on_signals() as stop,
+            tempfile.TemporaryDirectory(prefix="pyautoclick-showcase-out-") as tmp,
+        ):
+            staging = Path(tmp)
+            with ThreadPoolExecutor(max_workers=args.jobs) as pool:
+                results = pool.map(lambda shot: take(shot, staging / shot.path, deps, stop), shots)
+                reports = {}
+                for shot, report in zip(shots, results, strict=True):
+                    reports[shot.path] = report
+                    logger.info("%s %s", shot.path, report["size"])
+                    if report["clipped"]:
+                        logger.warning("    clipped by the app's layout: %s", report["clipped"])
+            deliverables.write(staging, shots, reports, label)
+            deliverables.install(staging, folder)
+            deliverables.archive(folder, bundle)
+    except Interrupted as interrupted:
+        logger.error("interrupted by %s", interrupted)
+        raise SystemExit(128 + interrupted.signum) from None
+    logger.info("done: %s and %s", folder, bundle)
 
 
 if __name__ == "__main__":

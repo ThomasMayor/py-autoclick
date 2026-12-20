@@ -12,11 +12,15 @@ on:
 permissions:
   contents: read
 
+# Actions are pinned to a commit: a tag can be moved to other code. To
+# upgrade one, change the SHA and its version comment together.
+
 jobs:
   test:
     name: Test on ${{ matrix.os }} / Python ${{ matrix.python-version }}
     runs-on: ${{ matrix.os }}
-    timeout-minutes: 10           # hard cap to prevent runner zombies
+    # The suite takes about 5 minutes on Linux since 0.5.3 (gui tests, coverage).
+    timeout-minutes: 20           # hard cap to prevent runner zombies
     strategy:
       fail-fast: false
       matrix:
@@ -24,7 +28,7 @@ jobs:
         python-version: ["3.11", "3.12", "3.13", "3.14"]
 
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
 
@@ -34,14 +38,14 @@ jobs:
       # Windows still benefit from it.
       - name: Set up Python (cached)
         if: runner.os != 'macOS'
-        uses: actions/setup-python@v7
+        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
           python-version: ${{ matrix.python-version }}
           cache: pip
 
       - name: Set up Python (uncached, macOS)
         if: runner.os == 'macOS'
-        uses: actions/setup-python@v7
+        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
           python-version: ${{ matrix.python-version }}
 
@@ -57,15 +61,17 @@ jobs:
       # The `gui` tests build the real Tk app (opt-in: they take the focus and
       # warp the pointer); they run on Linux under Xvfb and have not yet been
       # piloted on the Windows/macOS runners.
+      # --cov: coverage is not measured by default; with it the run must reach
+      # `fail_under` of pyproject.toml (80 %).
       - name: Run pytest (skip linux_only and gui on non-Linux)
         if: runner.os != 'Linux'
-        run: pytest -v -m "not linux_only and not gui"
+        run: pytest -v -m "not linux_only and not gui" --cov --cov-report=term-missing
 
       - name: Run pytest (full, under virtual X display)
         if: runner.os == 'Linux'
         env:
           PYAUTOCLICK_GUI_TESTS: "1"
-        run: xvfb-run --auto-servernum pytest -v
+        run: xvfb-run --auto-servernum pytest -v --cov --cov-report=term-missing --cov-report=xml
 
       # Coverage upload via the Codecov CLI directly rather than the
       # `codecov-action` JS wrapper: a static binary has no Node runtime and
@@ -92,10 +98,10 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - uses: actions/setup-python@v7
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
           python-version: "3.12"
           cache: pip

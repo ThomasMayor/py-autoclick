@@ -10,6 +10,7 @@ from __future__ import annotations
 import argparse
 import json
 import os
+import signal
 import sys
 import time
 import tkinter as tk
@@ -301,6 +302,9 @@ def main() -> None:
     parser.add_argument("output", type=Path)
     args = parser.parse_args()
 
+    # A KeyboardInterrupt raised in a Tk callback goes to the app's error handler
+    # and the scene would carry on: SIGINT ends the process instead.
+    signal.signal(signal.SIGINT, signal.SIG_DFL)
     stage = Stage(catalog.scene_by_key(args.scene), args.language, args.theme)
     try:
         facts = runtime_facts(stage.root)

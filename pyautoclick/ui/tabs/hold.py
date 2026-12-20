@@ -14,6 +14,7 @@ from pyautoclick.core.buttons import (
     trigger_choices,
 )
 from pyautoclick.ui.constants import (
+    BUTTON_GAP,
     CPS_SLIDER_MAX,
     CPS_SPINBOX_WIDTH,
     HOLD_JITTER_STEP_MS,
@@ -43,7 +44,7 @@ class HoldTab(BaseTab):
             command=self._on_hold_toggle,
         )
         cbe.grid(row=0, column=0, columnspan=2, sticky=SL, pady=(0, SECTION_PADY))
-        Tooltip(cbe, t("hold_enable_tip"))
+        Tooltip(cbe, t("hold_enable_tip"), justify=self.justify)
 
         # Trigger: only the buttons this pynput backend can report
         ttk.Label(self, text=t("label_trigger"), anchor=self.anchor_label).grid(
@@ -61,7 +62,7 @@ class HoldTab(BaseTab):
         )
         self._trigger_cb.grid(row=1, column=C, sticky="ew", pady=ROW_PADY)
         self._trigger_cb.bind("<<ComboboxSelected>>", self._on_trigger_change)
-        Tooltip(self._trigger_cb, t("trigger_tip"))
+        Tooltip(self._trigger_cb, t("trigger_tip"), justify=self.justify)
 
         # Action
         ttk.Label(self, text=t("label_action"), anchor=self.anchor_label).grid(
@@ -77,7 +78,7 @@ class HoldTab(BaseTab):
         )
         self._action_cb.grid(row=2, column=C, sticky="ew", pady=ROW_PADY)
         self._action_cb.bind("<<ComboboxSelected>>", self._on_action_change)
-        Tooltip(self._action_cb, t("action_tip"))
+        Tooltip(self._action_cb, t("action_tip"), justify=self.justify)
         self._refresh_choices()
 
         # CPS (slider up to CPS_SLIDER_MAX + spinbox up to limits.CPS.hi)
@@ -94,11 +95,10 @@ class HoldTab(BaseTab):
             width=CPS_SPINBOX_WIDTH,
             textvariable=self.cps_var,
             justify=self.justify,
-            command=self._on_cps_spin,
         )
-        sp_cps.pack(side=self.side("right"), padx=(0, 6) if self.is_rtl else (6, 0))
-        sp_cps.bind("<FocusOut>", lambda _e: self._on_cps_spin())
-        sp_cps.bind("<Return>", lambda _e: self._on_cps_spin())
+        sp_cps.pack(
+            side=self.side("right"), padx=(0, BUTTON_GAP) if self.is_rtl else (BUTTON_GAP, 0)
+        )
         self._cps_scale = ttk.Scale(
             cps_frame,
             from_=limits.CPS.lo,
@@ -108,7 +108,8 @@ class HoldTab(BaseTab):
         )
         self._cps_scale.set(min(CPS_SLIDER_MAX, s.cps))
         self._cps_scale.pack(side=self.side("left"), fill="x", expand=True)
-        Tooltip(sp_cps, t("cps_tip"))
+        self.bind_int_field(sp_cps, self.cps_var, "cps", self.clicker.set_cps, self._show_cps)
+        Tooltip(sp_cps, t("cps_tip"), justify=self.justify)
 
         # Jitter
         ttk.Label(self, text=t("label_jitter"), anchor=self.anchor_label).grid(
@@ -122,12 +123,12 @@ class HoldTab(BaseTab):
             increment=HOLD_JITTER_STEP_MS,
             textvariable=self.hold_jitter_var,
             justify=self.justify,
-            command=self._on_hold_jitter,
         )
         sp_j.grid(row=4, column=C, sticky="ew", pady=ROW_PADY)
-        sp_j.bind("<FocusOut>", lambda _e: self._on_hold_jitter())
-        sp_j.bind("<Return>", lambda _e: self._on_hold_jitter())
-        Tooltip(sp_j, t("hold_jitter_tip"))
+        self.bind_int_field(
+            sp_j, self.hold_jitter_var, "hold_jitter_ms", self.clicker.set_hold_jitter_ms
+        )
+        Tooltip(sp_j, t("hold_jitter_tip"), justify=self.justify)
 
     # -------- Choice lists --------
 
@@ -171,9 +172,8 @@ class HoldTab(BaseTab):
                 self._refresh_choices()
                 return
 
-    def _on_cps_spin(self):
-        v = self.apply_int_setting(self.cps_var, "cps", self.clicker.set_cps)
-        self._cps_scale.set(min(CPS_SLIDER_MAX, v))
+    def _show_cps(self, cps: int) -> None:
+        self._cps_scale.set(min(CPS_SLIDER_MAX, cps))
 
     def _on_cps_scale(self, value):
         v = int(float(value))
@@ -186,8 +186,3 @@ class HoldTab(BaseTab):
         self.clicker.set_cps(v)
         self.settings.cps = v
         self.commit()
-
-    def _on_hold_jitter(self):
-        self.apply_int_setting(
-            self.hold_jitter_var, "hold_jitter_ms", self.clicker.set_hold_jitter_ms
-        )

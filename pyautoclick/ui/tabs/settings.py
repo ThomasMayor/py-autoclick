@@ -11,6 +11,7 @@ import tkinter as tk
 from tkinter import ttk
 
 from pyautoclick.i18n import LANG_LABELS, LANGUAGES
+from pyautoclick.ui.constants import ROW_PADY, SECTION_PADY
 from pyautoclick.ui.tabs.base import BaseTab
 from pyautoclick.ui.widgets.tooltip import Tooltip
 
@@ -30,7 +31,7 @@ class SettingsTab(BaseTab):
             column=L,
             sticky=SL,
             padx=self.label_padx,
-            pady=8,
+            pady=ROW_PADY,
         )
         lang_labels = [LANG_LABELS[c] for c in LANGUAGES]
         self.lang_var = tk.StringVar(value=LANG_LABELS[self.settings.language or "en"])
@@ -42,9 +43,9 @@ class SettingsTab(BaseTab):
             justify=self.justify,
             state="readonly",
         )
-        cb_lang.grid(row=0, column=C, sticky="ew", pady=8)
+        cb_lang.grid(row=0, column=C, sticky="ew", pady=ROW_PADY)
         cb_lang.bind("<<ComboboxSelected>>", self._on_lang_change)
-        Tooltip(cb_lang, t("language_tip"))
+        Tooltip(cb_lang, t("language_tip"), justify=self.justify)
 
         # Notifications toggle
         self.notify_var = tk.BooleanVar(value=self.settings.notify_enabled)
@@ -54,8 +55,8 @@ class SettingsTab(BaseTab):
             variable=self.notify_var,
             command=self._on_notify_change,
         )
-        cbn.grid(row=1, column=0, columnspan=2, sticky=SL, pady=(12, 0))
-        Tooltip(cbn, t("notify_tip"))
+        cbn.grid(row=1, column=0, columnspan=2, sticky=SL, pady=(SECTION_PADY, 0))
+        Tooltip(cbn, t("notify_tip"), justify=self.justify)
 
     # -------- Callbacks --------
 

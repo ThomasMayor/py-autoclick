@@ -10,7 +10,8 @@ was drawn, retouched or enlarged.
 | | |
 |---|---|
 | py-autoclick version | @VERSION@ |
-| Commit | `@COMMIT@` (application sources @SOURCES@) |
+| Set | `@LABEL@` (@RELEASE@) |
+| Commit | `@COMMIT@` (@SOURCES@) |
 | Generated | @DATE@ |
 | System | @OS@ |
 | Display | @DISPLAY@ |
@@ -29,7 +30,10 @@ was drawn, retouched or enlarged.
   language, theme, size, and the title, description and alternative text in
   French and English. `view` links the four variants of one screen,
   `recommended` marks the selection for the main presentation, and
-  `limitations` lists what a caption should not overstate.
+  `limitations` lists what a caption should not overstate. At the top, `label`
+  names the set and `exact_release` says whether the application's code is
+  exactly that of the tag `v<version>`: when it is `false`, the images show
+  unreleased code and must not be presented as that version.
 
 | # | View | Title | Recommended |
 |---|---|---|---|
@@ -86,6 +90,9 @@ Requirements, on Linux only:
 - the fonts DejaVu Sans and Noto Sans CJK (`fonts-dejavu-core fonts-noto-cjk`);
 - a Python whose Tk draws smooth fonts (Xft), with `pynput`, `sv-ttk` and Pillow.
   Distribution Pythons qualify (`python3-tk`); those installed by `uv` do not.
+- For the `pip install` below, a C compiler and the Python headers
+  (Ubuntu: `build-essential python3-dev`): it compiles `evdev`, a dependency of
+  `pynput` published as source code only.
 
 With a system Python @PYTHON_MIN@ or later (Ubuntu 24.04, Debian 12):
 
@@ -103,7 +110,18 @@ On Ubuntu 22.04, whose system Python is 3.10, with `python3-pil` and
 /usr/bin/python3 tools/showcase/generate.py --deps .venv/lib/python3.14/site-packages
 ```
 
-The run takes about a minute and replaces the generated files in
-`docs/showcase/`. It also writes `build/py-autoclick-showcase.zip`, which holds
-the same files. Review the contact sheets afterwards. Views, settings and texts
-are in `tools/showcase/catalog.py`. The tool is not part of the tests or the CI.
+The run takes about a minute. It writes `docs/showcase/<version>/` and an archive
+of the same files, `docs/showcase/py-autoclick-showcase-<version>.zip`, and
+leaves the other versions alone. `<version>` is for example `v0.5.2` when the
+application's code is exactly that of the tag, and `v0.5.2-dev` otherwise.
+`docs/showcase/` is not tracked by Git. Ctrl+C stops the run: it first stops
+its virtual displays and the apps on them, and writes nothing unless the
+images were already being copied.
+
+To redo the set of a released version, check out its tag first. This only
+works for tags made after v0.5.2: earlier tags have no showcase tool, and the
+tool tagged v0.5.2 writes straight into `docs/showcase/`, without a version
+folder.
+
+Review the contact sheets afterwards. Views, settings and texts are in
+`tools/showcase/catalog.py`. The tool is not part of the tests or the CI.

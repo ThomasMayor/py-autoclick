@@ -1,10 +1,10 @@
 """About tab: app version, license, project link, author and runtime info.
 
-Several items share a row because the minimum window height leaves little
-room: with the bio wrapped at full width the tab fits 880x400 in every
-locale. The runtime line is packed first, against the bottom edge: the
-packer serves widgets in packing order, so it keeps its space even when a
-longer translation or a larger system font runs out of height.
+Several items share a row to keep the tab short: with the bio wrapped at full
+width it fits the minimum window in every locale. The runtime line is packed
+first, against the bottom edge: the packer serves widgets in packing order, so
+it keeps its space even when a longer translation or a larger system font runs
+out of height.
 """
 
 from __future__ import annotations
@@ -33,6 +33,7 @@ from pyautoclick.ui.constants import (
     TAB_PADDING,
 )
 from pyautoclick.ui.tabs.base import BaseTab
+from pyautoclick.ui.theme import keep_foreground
 from pyautoclick.ui.widgets.link_label import LinkLabel
 
 WidgetFactory = Callable[[ttk.Frame], tk.Widget]
@@ -49,7 +50,8 @@ class AboutTab(BaseTab):
         t = self.t
         self._wrapped: list[ttk.Label] = []
 
-        self._line(runtime_summary(self.ctx.capabilities), side="bottom", foreground=MUTED_GRAY)
+        runtime = self._line(runtime_summary(self.ctx.capabilities), side="bottom")
+        keep_foreground(runtime, MUTED_GRAY)
         self._line(t("app_title"), font=ABOUT_TITLE_FONT)
         self._line(t("about_description"), wrap=True)
         self._row(

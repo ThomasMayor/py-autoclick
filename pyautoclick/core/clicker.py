@@ -32,6 +32,10 @@ A controller exception stops the affected mode (auto mode reports
 as running while nothing clicks. ``shutdown()`` (main thread only) joins both
 loop threads, waiting at most ``SHUTDOWN_JOIN_TIMEOUT_S`` for each.
 
+``on_button_seen`` and ``on_auto_stopped`` run on the listener and loop threads
+and must return at once (no wait for the UI thread): the listener handles one
+event at a time, so a slow callback delays the trigger release behind it.
+
 The listener also sees the engine's own clicks (asynchronously on X11 and
 macOS), so the trigger must differ from both action buttons; ``Settings`` and
 the UI enforce it.
@@ -285,21 +289,21 @@ class AutoClicker:
     # ------------------------------------------------------------------
 
     def _on_click(self, x: int, y: int, button: Button, pressed: bool) -> None:
+        # State first: the callback also runs for the engine's own clicks, and
+        # a slow one must never delay the release that ends a hold.
+        with self.lock:
+            if not self.hold_enabled.is_set():
+                self.holding.clear()
+            elif self._trigger is not None and button == self._trigger:
+                if pressed:
+                    self.holding.set()
+                else:
+                    self.holding.clear()
         if self.on_button_seen:
             try:
                 self.on_button_seen(x, y, button, pressed)
             except Exception:  # never let a UI callback crash the listener
                 logger.exception("on_button_seen callback raised")
-        with self.lock:
-            if not self.hold_enabled.is_set():
-                self.holding.clear()
-                return
-            if self._trigger is None or button != self._trigger:
-                return
-            if pressed:
-                self.holding.set()
-            else:
-                self.holding.clear()
 
     # ------------------------------------------------------------------
     # Setters (UI-thread)
@@ -348,12 +352,12 @@ class AutoClicker:
 
     def set_positions(self, positions: list[tuple[int, int]]) -> None:
         with self.lock:
-            self._positions = list(positions)
+            self._positions = [_in_range(pos) for pos in positions]
             self._pos_idx = 0
 
     def add_position(self, pos: tuple[int, int]) -> None:
         with self.lock:
-            self._positions.append(pos)
+            self._positions.append(_in_range(pos))
 
     def remove_position(self, idx: int) -> None:
         with self.lock:
@@ -441,3 +445,9 @@ class AutoClicker:
         # The wake-up sets above must not read as "running" afterwards.
         self.holding.clear()
         self.auto_running.clear()
+
+
+def _in_range(pos: tuple[int, int]) -> tuple[int, int]:
+    """A cursor move beyond these bounds raises in the backend and stops auto mode."""
+    x, y = pos
+    return limits.POSITION_COORDINATE.clamp(x), limits.POSITION_COORDINATE.clamp(y)

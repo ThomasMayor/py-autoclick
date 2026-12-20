@@ -2,7 +2,7 @@
 """Launcher shim — keeps the .desktop entry working without modification.
 
 The actual code lives in the ``pyautoclick`` package next to this file.
-For development install once: ``pip install --user -e .``
+For development, install once in a virtual environment (README, "Development").
 """
 
 import sys

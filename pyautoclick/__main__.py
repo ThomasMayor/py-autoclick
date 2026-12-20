@@ -12,6 +12,7 @@ from types import FrameType
 from pyautoclick.core.platform_capabilities import detect as detect_platform
 from pyautoclick.core.platform_capabilities import log_summary as log_platform
 from pyautoclick.core.single_instance import (
+    STARTING_INSTANCE_WAIT_S,
     acquire_single_instance_lock,
     signal_existing_instance,
     start_focus_server,
@@ -53,7 +54,7 @@ def main() -> None:
     else:
         if lock is None:
             logger.info("another instance already running")
-            if signal_existing_instance():
+            if signal_existing_instance(wait_s=STARTING_INSTANCE_WAIT_S):
                 logger.info("focus request delivered to existing instance, exiting")
                 sys.exit(0)
             logger.warning("existing instance is unreachable (zombie?); showing dialog")
@@ -70,20 +71,22 @@ def main() -> None:
         logger.warning("could not load window icon from %s", ICON_PATH, exc_info=True)
 
     app = App(root, capabilities=capabilities)
-    # Listen for second-instance focus requests (run on socket thread,
-    # marshaled to UI thread via root.after)
-    start_focus_server(lambda: root.after(0, lambda: bring_to_front(root)))
+    start_focus_server(lambda: app.post(lambda: bring_to_front(root)))
 
-    # SIGINT (Ctrl+C in terminal) and SIGTERM (kill / logout) trigger a
-    # clean shutdown via the existing WM_DELETE_WINDOW handler.
+    # Ctrl+C, kill / logout and a closed terminal all shut down through the
+    # WM_DELETE_WINDOW handler, which releases a held mouse button.
+    def _shut_down(signum: int) -> None:
+        logger.info("received %s, shutting down", signal.Signals(signum).name)
+        app._on_close()
+
     def _signal_handler(signum: int, _frame: FrameType | None) -> None:
-        name = signal.Signals(signum).name
-        logger.info("received %s, requesting graceful shutdown", name)
-        # Tk handlers must run on the main thread; root.after schedules safely
-        root.after(0, app._on_close)
+        # Nothing but a hand-off: the signal may interrupt the write of a log
+        # line, and logging from here would then raise and lose the signal.
+        app.post(lambda: _shut_down(signum))
 
-    signal.signal(signal.SIGINT, _signal_handler)
-    signal.signal(signal.SIGTERM, _signal_handler)
+    for name in ("SIGINT", "SIGTERM", "SIGHUP"):  # no SIGHUP on Windows
+        if hasattr(signal, name):
+            signal.signal(getattr(signal, name), _signal_handler)
 
     logger.info("UI ready, entering mainloop")
     try:

@@ -6,6 +6,8 @@ import pytest
 from pynput.mouse import Button
 
 from pyautoclick.core.buttons import (
+    ACTION_BUTTONS,
+    ACTION_KEYS,
     TRIGGER_BUTTONS,
     TRIGGER_KEYS,
     effective_trigger,
@@ -72,3 +74,58 @@ class TestDarwinVocabulary:
     def test_unknown_key_raises_key_error(self, darwin_vocabulary):
         with pytest.raises(KeyError):
             TRIGGER_BUTTONS["button8"]
+
+
+NOT_A_KEY = [
+    None,
+    "",
+    8,
+    ["button8"],
+    {"button8": 1},
+    "BUTTON8",
+    "button10",
+    "button8 ",
+    "\u202ebutton8",
+    "bouton8\u0301",
+    "../button8",
+    "__class__",
+]
+NOT_A_KEY_IDS = [
+    "none",
+    "empty",
+    "int",
+    "list",
+    "dict",
+    "wrong-case",
+    "out-of-range",
+    "trailing-space",
+    "rtl-override",
+    "combining-accent",
+    "path-traversal",
+    "attribute-name",
+]
+
+
+class TestKeyInputFamilies:
+    """``in`` is how ``Settings.load`` validates a stored key: it must answer
+    for any JSON value, hashable or not (CLAUDE.md 4.7)."""
+
+    @pytest.mark.parametrize("key", NOT_A_KEY, ids=NOT_A_KEY_IDS)
+    def test_unknown_value_is_not_a_key(self, key):
+        assert key not in TRIGGER_BUTTONS, f"{key!r} is not a trigger key"
+        assert key not in ACTION_BUTTONS, f"{key!r} is not an action key"
+
+    def test_every_listed_key_is_a_key(self):
+        assert all(k in TRIGGER_BUTTONS for k in TRIGGER_KEYS), "every trigger key is known"
+        assert all(k in ACTION_BUTTONS for k in ACTION_KEYS), "every action key is known"
+        assert "left" not in TRIGGER_BUTTONS, "the left button can never be the hold trigger"
+
+    @pytest.mark.parametrize("key", NOT_A_KEY, ids=NOT_A_KEY_IDS)
+    def test_unknown_trigger_falls_back_to_a_real_button(self, key):
+        chosen = effective_trigger(key, "left", "right")
+
+        assert chosen == "button8", "the first free trigger replaces a value that is not a key"
+
+    @pytest.mark.parametrize("key", NOT_A_KEY, ids=NOT_A_KEY_IDS)
+    def test_unknown_actions_exclude_nothing(self, key):
+        assert trigger_choices(key, key) == TRIGGER_KEYS, "only a real action key is excluded"

@@ -1,7 +1,7 @@
 """Right-to-left support for RTL languages (Arabic, Hebrew, Persian…).
 
-The direction is read from the locale's ``_meta.direction`` field. Currently
-only Arabic ships an RTL declaration; adding new RTL languages just requires
+The direction is read from the locale's ``_meta.direction`` field. Arabic and
+Hebrew ship an RTL declaration; adding another RTL language just requires
 ``"direction": "rtl"`` in the new locale's ``_meta`` block.
 """
 

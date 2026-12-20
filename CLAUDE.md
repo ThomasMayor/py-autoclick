@@ -32,12 +32,16 @@ DISPLAY= python3 -m pytest tests/ -q
 python3 -m pytest tests/ -q
 
 # (c) Tk app tests (`gui` marker, opt-in) and real-backend tests, on a
-#     private virtual display only: gui tests take the focus and warp the
-#     pointer, so never enable them on the desktop session
-PYAUTOCLICK_GUI_TESTS=1 env -u DBUS_SESSION_BUS_ADDRESS xvfb-run -a python3 -m pytest tests/ -q
+#     private virtual display only: gui tests take the focus, warp the pointer
+#     and send real keys, so never enable them on the desktop session. This is
+#     also the run that carries the coverage gate (`--cov`: 80 %).
+PYAUTOCLICK_GUI_TESTS=1 env -u DBUS_SESSION_BUS_ADDRESS xvfb-run -a python3 -m pytest tests/ -q --cov --cov-report=term-missing
 ```
 
 If `(a)`, `(b)` and `(c)` are not ALL green, do not push. **No exceptions.**
+
+Run (c) takes about three minutes; split it by folder in parallel when in a
+hurry (each `xvfb-run -a` gets its own display), but run all of it.
 
 Pushing red CI for the team to see is a CAC 40-grade quality offense.
 
@@ -99,12 +103,19 @@ except Exception:    # never let a UI callback kill the listener
 Form B requires the **inline comment** explaining why. Without it, a code
 reviewer will mark it as a smell.
 
-### 1.4 Never block the Tk main thread from a worker thread
+### 1.4 Never call Tk from another thread, and never make a listener thread wait
 
-Always marshal back via `root.after(0, lambda: ...)`. Direct `Tk` widget
-modification from `pynput.Listener` callbacks or `AutoClicker` loops is a
-race condition waiting to happen. The pattern is enforced in
-`AutoClicker.on_button_seen` and `__main__._signal_handler`.
+Only the main thread touches Tk. A pynput listener thread, an engine loop or
+the focus server must not even call `root.after`: from another thread, tkinter
+waits for the main loop, and a waiting listener handles no further input (the
+trigger release, the emergency stop). Those threads:
+
+- stop the engine directly (`set_auto(False)`, `panic_stop()` are thread-safe);
+- hand everything else to `App.post(task)`, a queue the Tk thread polls.
+
+`root.after` remains right on the main thread itself, for timers. A signal
+handler runs on the main thread too, but may interrupt anything: it only hands
+off through `App.post` (Pitfalls #23 and #25).
 
 ### 1.5 Never write to user-controlled config files non-atomically
 
@@ -451,6 +462,8 @@ When using `threading`:
 
 Mark them: `@pytest.mark.unit` (default), `@pytest.mark.integration`,
 `@pytest.mark.e2e`. CI runs unit always, integration on PRs, e2e nightly.
+(This project registers other markers, see §4.6, and its CI does not split
+the runs this way.)
 
 ### 2.18 Test structure: AAA (Arrange-Act-Assert)
 
@@ -609,7 +622,7 @@ documented (one place to see all options), and validatable.
 
 ## 3. Architecture invariants
 
-### 2.1 Layer dependency direction (one-way only)
+### 3.1 Layer dependency direction (one-way only)
 
 ```
 ui  →  services, core, persistence, i18n, logging_config
@@ -623,12 +636,12 @@ and `grep -rn "from pyautoclick.persistence\|from pyautoclick.services\|from pya
 must both return zero results. `persistence` may import only the pure modules
 `core.buttons` and `core.limits` from `core`.
 
-### 2.2 No `tkinter` import in `core/`, `persistence/`, `i18n/`, `services/`
+### 3.2 No `tkinter` import in `core/`, `persistence/`, `i18n/`, `services/`
 
 These layers must remain UI-agnostic so they're testable headless and
 reusable from a future CLI / daemon mode.
 
-### 2.3 Each tab is a `BaseTab` subclass
+### 3.3 Each tab is a `BaseTab` subclass
 
 `pyautoclick/ui/tabs/base.py` is an `abc.ABC` with `@abstractmethod build()`.
 A new tab must inherit, declare `title_key`, and implement `build()`. It
@@ -637,7 +650,7 @@ must use the RTL helpers (`self.col(0)`, `self.col(1)`, `self.side("left")`,
 `sticky="w"`/`sticky="e"`. RTL languages mirror the layout dynamically;
 hardcoded directions break Arabic/Hebrew users.
 
-### 2.4 Settings is the source of truth
+### 3.4 Settings is the source of truth
 
 UI controls write to `Settings`, not directly to `AutoClicker`:
 
@@ -658,7 +671,7 @@ not from the clicker's internal state.
 
 ## 4. Tests requirements (CAC 40 standard)
 
-### 3.1 Headless by default
+### 4.1 Headless by default
 
 Every test runs without `DISPLAY`. If a new test imports a module that
 loads `pynput`, either:
@@ -666,13 +679,18 @@ loads `pynput`, either:
   alternative covering the same logic via mocks.
 - Refactor the production code so the import is lazy (preferred).
 
-### 3.2 Coverage gate
+### 4.2 Coverage gate
 
 Target: **80 %+ on `core/`, `persistence/`, `i18n/`, `services/`**. UI
 modules are excluded (require Tk). When adding a new module to those
 folders, add corresponding tests in the same PR.
 
-### 3.3 No `time.sleep()` in tests
+Coverage is measured only when a run asks for it (`--cov`), and the gate
+(`fail_under` in `pyproject.toml`) applies to those runs: a run of a few test
+files must not fail on it. CI passes `--cov` on every pytest run;
+`tests/test_smoke.py` checks that `ci.yml` does.
+
+### 4.3 No `time.sleep()` in tests
 
 `time.sleep` is the #1 cause of flaky tests. Use `threading.Event` to
 synchronize between threads or processes:
@@ -692,7 +710,7 @@ assert ready.wait(timeout=5), "child failed to signal ready"
 assert ...
 ```
 
-### 3.4 Every assertion has a message
+### 4.4 Every assertion has a message
 
 ```python
 # Bad
@@ -705,7 +723,7 @@ assert s.cps == 15, "default cps must be 15"
 The message is what the failure log shows; without it, debugging requires
 a checkout + local reproduction.
 
-### 3.5 Tests are organized by module under test
+### 4.5 Tests are organized by module under test
 
 Mirror the source tree:
 
@@ -719,15 +737,18 @@ tests/test_smoke.py                     ←→ cross-cutting smoke tests
 **No `__init__.py` in `tests/` subdirectories** — they break
 `pytest-xdist` partitioning and conflict with rootdir-based discovery.
 
-### 3.6 Markers must match `pyproject.toml`
+### 4.6 Markers must match `pyproject.toml`
 
-Currently registered: `linux_only`, `integration`, `gui` (builds the real
-Tk app; skipped unless `PYAUTOCLICK_GUI_TESTS=1`, to be set only under
-`xvfb-run` because these tests take the focus and warp the pointer). Adding a new marker
+Currently registered: `linux_only` (needs Linux and X11), `integration`
+(starts other processes), `gui` (builds the real Tk app or drives the real
+listeners; skipped unless `PYAUTOCLICK_GUI_TESTS=1`, to be set only under
+`xvfb-run` because these tests take the focus, warp the pointer and send real
+keys; once the variable is set, a gui test without a display fails instead of
+being skipped). Adding a new marker
 requires a line in `[tool.pytest.ini_options].markers` (we use
 `--strict-markers` so unknown markers fail collection).
 
-### 3.7 Edge cases to always cover for input-handling code
+### 4.7 Edge cases to always cover for input-handling code
 
 1. None / empty input
 2. Type mismatch (str where int expected, list where dict expected)
@@ -739,11 +760,15 @@ requires a line in `[tool.pytest.ini_options].markers` (we use
 Every PR adding a new validator or parser must add tests for these 6
 families.
 
-### 3.8 Mock at the boundary, not within the unit
+### 4.8 Mock at the boundary, not within the unit
 
 Mock `subprocess.Popen`, `socket.socket`, `os.environ` — never mock our
 own internal functions. If a test requires mocking an internal helper,
 the production code is too coupled and needs refactoring.
+
+One accepted seam: `App._pointer_over_window`, the app's only reading of the
+pointer position, which the UI tests replace instead of warping the real
+pointer (warping is kept for the few tests that are about it).
 
 ---
 
@@ -757,11 +782,12 @@ Run **all of these** locally before any push:
 - [ ] **`DISPLAY= python3 -m pytest tests/ -q`** → all green (headless mode)
 - [ ] **`python3 -m pytest tests/ -q`** → all green (display mode — catches
   fake/real divergence, see §1.1)
-- [ ] **`PYAUTOCLICK_GUI_TESTS=1 env -u DBUS_SESSION_BUS_ADDRESS xvfb-run -a python3 -m pytest tests/ -q`**
-  → all green, `gui` tests included (see §1.1 c)
-- [ ] **`DISPLAY= python3 -m pytest tests/ -q -m "not linux_only"`** → green
-  and coverage comfortably above 80 % (what the macOS / Windows CI jobs
-  run — see Pitfall #14)
+- [ ] **`PYAUTOCLICK_GUI_TESTS=1 env -u DBUS_SESSION_BUS_ADDRESS xvfb-run -a python3 -m pytest tests/ -q --cov --cov-report=term-missing`**
+  → all green, `gui` tests included, coverage gate met (see §1.1 c)
+- [ ] **`DISPLAY= python3 -m pytest tests/ -q -m "not linux_only and not gui" --cov`**
+  → green and coverage comfortably above 80 % (the closest local run to the
+  macOS / Windows CI jobs; the Windows jobs also skip the POSIX-only lock
+  tests — see Pitfall #14)
 - [ ] `find pyautoclick -name '*.py' -exec python3 -m py_compile {} +` → no SyntaxError
 - [ ] `CHANGELOG.md` updated under `## [Unreleased]` if user-visible change
 - [ ] If a new translation key was added, all 11 locales contain it
@@ -818,12 +844,12 @@ by `Settings.load`.
 loads with `action == "left"` (default) instead of `action == "right"`
 (the migrated value).
 
-**Cause**: `_assign_validated` rejected the unknown value before
-`migrate_legacy(s)` had a chance to map it.
+**Cause**: `_assign_validated` rejected the unknown value before the
+migration, which then ran on the validated settings, had a chance to map it.
 
-**Fix**: introduced `migrate_legacy_data(raw_dict)` that runs **before**
-field-by-field validation. The post-validation `migrate_legacy(s)`
-remains as a defensive second pass.
+**Fix**: `migrate_legacy_data(raw_dict)` runs **before** field-by-field
+validation, in `Settings.load`. It is the only pass: nothing is migrated
+after validation.
 
 **Prevention**: any data normalization (renaming, mapping, type
 coercion of legacy values) MUST run on the raw input before semantic
@@ -991,8 +1017,9 @@ recording controller replaces the pynput controller, tests wait on a
 
 1. Code running on a background thread gets its own deterministic test;
    coverage reached "through" another test does not count.
-2. Before pushing, also run the suite as macOS/Windows CI does
-   (`-m "not linux_only"`, see §5) and look at the margin above 80 %.
+2. Before pushing, also run the suite nearly as macOS/Windows CI does
+   (`-m "not linux_only and not gui" --cov`, see §5) and look at the margin
+   above 80 %.
 3. To check who covers a line: `--cov-context=test`, then
    `coverage json --show-contexts`. A line covered by an unrelated test
    or by another test's `setup` phase is a race, not coverage.
@@ -1055,8 +1082,9 @@ engine lock.
 **Fix**: collect callbacks under the lock, call them after releasing it; the
 engine never holds its lock across a controller call or a callback.
 
-**Prevention**: under a lock, only read and write state. Callbacks, I/O,
-`root.after` from a worker thread and pynput controller calls happen outside.
+**Prevention**: under a lock, only read and write state. Callbacks, I/O and
+pynput controller calls happen outside. (Since 0.5.3 no worker thread calls
+`root.after` at all: rule 1.4.)
 
 ### Pitfall #18 — Tk widgets call their command when the code sets them
 
@@ -1076,9 +1104,14 @@ the current setting, or be attached after the initial `set()`. Cover it with a
 
 **Fix**: one bounds table, `core/limits.py`, used by the spinboxes, the UI
 clamp (`BaseTab.apply_int_setting`), `Settings.load` (clamp to the nearest
-bound) and the engine setters.
+bound) and the engine setters. Saved positions are bounded there too
+(`POSITION_COORDINATE`).
 
-**Prevention**: a numeric limit is defined once, in `core/limits.py`.
+**Prevention**: a numeric limit is defined once, in `core/limits.py`. A
+numeric field is wired with `BaseTab.bind_int_field`: its text is applied on
+Enter, on a focus change, after a pause in typing (never while auto mode
+runs), before a start and when the window closes; it is read in base ten
+(through a Tk variable, Tk 8.6 takes "0500" for octal).
 
 ### Pitfall #20 — pynput names a key differently on each system
 
@@ -1131,6 +1164,117 @@ what the global listeners do with them. Never suspend the emergency stop.
 **Fix / prevention**: a ttk widget colored by its own style clears both options
 on `<<ThemeChanged>>` (see `LinkLabel`).
 
+### Pitfall #23 — A listener thread that waits for the window delays the stop
+
+**Symptom** (found by review, reproduced with the real pynput under Xvfb): at
+200 clicks per second over the theme button, hold mode went on clicking after
+the trigger was released (670 clicks in 3 s). The emergency stop waited for a
+busy window when the toggle shortcut had been pressed first.
+
+**Cause**: the listener callbacks called `root.after`. From a thread, that call
+waits for the Tk main loop. A pynput listener handles one event at a time: the
+release that ends a hold queued behind one window round trip per click, the
+engine's own clicks included.
+
+**Fix**: rule 1.4. The engine updates its state before calling `on_button_seen`;
+shortcuts that stop act on the engine at once; the rest goes through `App.post`.
+A start posted by a shortcut carries the engine generation read when the key
+was pressed, so a stop that came later cancels it. The follow-up a stop posts
+(`App._after_listener_stop`) stops again only what is running by then: every
+stop bumps the generation, so a second one would cancel the start of a key
+pressed again meanwhile.
+
+**Prevention**: a callback given to a listener, to the engine or to the focus
+server returns at once. The fake pynput has no thread and cannot show this
+class of defect: `tests/ui/test_real_listeners_x11.py` drives the real app with
+the real listeners, and `TestListenerThreadsNeverWaitForTk` calls each callback
+from a thread while the Tk thread is busy.
+
+### Pitfall #24 — X11 names a key by its shift level, on press and on release
+
+**Symptom**: after Alt down, Shift down, Alt up, Shift up, a plain `k` fired
+`<alt>+k`. With `setxkbmap -option grp:alt_shift_toggle`, any Shift press made
+Ctrl+E fire the default Ctrl+Shift+E.
+
+**Cause**: pynput's xorg backend reports the keysym at the level current at each
+event. Alt released while Shift is held is `Meta_L`; Tab is `ISO_Left_Tab`; with
+the layout-switch options, Shift itself is released as `ISO_Next_Group`. The
+release matched nothing and the first name stayed in `pressed`. (Pitfall #20
+is the same effect for keys that type a character.)
+
+**Fix**: `HotkeyManager` folds the known pairs (`_X11_LEVEL_ALIASES`) and, in
+doubt, empties `pressed`: a missed combo is safer than one fired by a stuck
+key. Three cases:
+
+- any release of an ISO keysym, even one that matches a pressed key. With
+  Shift down, Alt down, Shift up, Alt up, Alt is *pressed* as `ISO_Next_Group`
+  and Shift is released under that same name (a second version of the fix,
+  "only when it matches nothing", left Shift stuck there);
+- a release of `Caps_Lock` or `Shift_Lock` while Shift is among the pressed
+  keys (`shift:both_capslock` releases Shift under that name). Not otherwise:
+  emptied at every Caps Lock tap, a held hold-to-click stopped on any layout
+  (a third version did that);
+- a release of any other named key (a bare X11 key code: `canonical()` turns
+  every named key but the modifiers into one) that matches no pressed key.
+
+Only X11 keysyms: on macOS, pynput reports the fn key, press and release alike,
+as a release of an unknown key, and emptying `pressed` there broke Ctrl+F6 (a
+regression of the first version, found by review).
+
+A toggle binding ends only when one of its own keys is released. Ended as soon
+as its keys were no longer all in `pressed` (emptied as above, or a character
+key forgotten at a modifier release), the repeat of its key still held toggled
+again: auto mode started, then stopped. A hold-to-click binding is released
+at once (clicking stops).
+
+Known limit: emptying `pressed` forgets the modifiers still held (they do not
+repeat). After an AltGr release on a European layout, or at each Shift release
+with `grp:alt_shift_toggle` or `shift:both_capslock`, a shortcut pressed
+without lifting Ctrl first is missed. Asking the X server which keys are down
+after such a release would remove it.
+
+**Prevention**: a first version of the fold named `Key.print_screen` and
+`Key.pause`, which pynput's macOS backend lacks: the app would not have started
+there, and its `dummy` backend did not show it (it has every name). Name only
+members every backend has; `test_every_key_name_in_the_code_exists_on_each_backend`
+reads pynput's sources for that. And keep the fake no more permissive than the
+real library: it compared a `Key` member equal to the parsed `<tab>`, which the
+real one does not. A rule about key names is checked on the real listener
+under each XKB option that renames keys, with every press and release order of
+two and three modifiers, random sequences, and a run of ordinary use compared
+with the previous release (fired without its keys, fired twice, missed): a
+unit test only replays the orders one thought of, and each fix of this pitfall
+broke a neighbouring case.
+
+### Pitfall #25 — What the 0.5.3 review taught about tests
+
+A severe review of 0.5.2 found 49 defects although every suite was green.
+The rules it left:
+
+1. **A test must be seen failing.** Mutate a copy of the code (or put the old
+   file back) and run the new test against it. Nine of the twelve settings
+   pushed to the engine at start-up could be removed without any test failing.
+2. **"Did not start" must also mean "is not armed".** With the pointer over the
+   shown window a start waits instead of starting, and a test that only reads
+   `auto_running` passes for the wrong reason.
+3. **An `xfail` names its exception** (`raises=`) and reports a broken
+   precondition with `pytest.fail`, or the precondition passes as the expected
+   failure.
+4. **A signal handler does nothing but hand off** (`App.post`): logging from it
+   can interrupt the write of another log line, raise, and lose the signal.
+5. **A ttk button fires on the key press**: a dialog it opens ignores that key
+   until it is released, or key repeat types into the dialog.
+6. **With sv-ttk, a colour is never read from the style nor left on the widget
+   alone**: once a theme is applied, a missing style option answers the window
+   background, and on Tk 9 the palette pass rewrites the `foreground` of every
+   widget. Colours come from `colors.py` and are re-applied on
+   `<<ThemeChanged>>` (`keep_foreground`, `LinkLabel`, the Positions list).
+7. **Tk 8.6 under Xvfb**: a root destroyed after the pointer was warped out of
+   it makes a later `focus -force` crash the interpreter; warp it back first.
+8. **Layout is measured with real fonts.** The `.venv` Tk 9 (no Xft) draws
+   non-Latin scripts with arbitrary bitmap fonts; run the layout tests on a Tk
+   with Xft as well (a distribution Python, as for the showcase tool).
+
 ---
 
 ## 7. When in doubt
@@ -1142,9 +1286,9 @@ on `<<ThemeChanged>>` (see `LinkLabel`).
   import cycles, test coverage). The history shows these caught bugs
   that human review missed.
 - Bias toward **fixing the root cause** rather than `# noqa` on the
-  symptom. The 4 ruff `# noqa`-eligible patterns in this codebase are
-  documented in `pyproject.toml` `[tool.ruff.lint] ignore` with reasons.
-- When you find a new pitfall during work, add it to section 5 of this
+  symptom. The ruff rules this codebase ignores are listed in
+  `pyproject.toml` `[tool.ruff.lint] ignore`, each with its reason.
+- When you find a new pitfall during work, add it to section 6 of this
   file in the same PR.
 
 ---
@@ -1156,11 +1300,14 @@ on `<<ThemeChanged>>` (see `LinkLabel`).
 | `ruff check` | Lint | `ruff check pyautoclick tests` |
 | `ruff format` | Format | `ruff format pyautoclick tests` |
 | `mypy` | Type check | `mypy pyautoclick` |
-| `pytest` | Tests | `DISPLAY= python3 -m pytest tests/ --no-cov -q` |
-| `pytest --cov` | Coverage | `DISPLAY= python3 -m pytest tests/ --cov=pyautoclick --cov-report=term-missing` |
+| `pytest` | Tests | `DISPLAY= python3 -m pytest tests/ -q` |
+| `pytest --cov` | Coverage, with the 80 % gate | `DISPLAY= python3 -m pytest tests/ --cov --cov-report=term-missing` |
 | `python -m build` | Build wheel + sdist | `python -m build` |
 | `python -m py_compile` | Syntax check | `find pyautoclick -name '*.py' -exec python3 -m py_compile {} +` |
 
-CI mirrors all of these on every push (Linux/Win/macOS × Python
-3.11/3.12/3.13/3.14). A green local run does not guarantee a green CI run
+CI runs the tests on every push to `main` and every pull request
+(Linux/Win/macOS × Python 3.11/3.12/3.13/3.14), and `ruff` and `mypy` once, on
+Linux with Python 3.12. It runs neither `python -m build` nor the `py_compile`
+check: the build only runs in the release workflow (`publish.yml`, on a tag or
+started by hand). A green local run does not guarantee a green CI run
 because of OS differences — but a red local run guarantees a red CI run.

@@ -1,13 +1,14 @@
 [build-system]
-requires = ["hatchling"]
+requires = ["hatchling>=1.27,<2"]
 build-backend = "hatchling.build"
 
 [project]
 name = "pyautoclick"
-version = "0.5.2"
+version = "0.5.3"
 description = "Hold-to-click and auto-click with global hotkeys, multi-language UI."
 readme = "README.md"
-license = { file = "LICENSE" }
+license = "GPL-3.0-or-later"
+license-files = ["LICENSE"]
 requires-python = ">=3.11"
 authors = [{ name = "Thomas Mayor" }]
 keywords = ["autoclicker", "auto-click", "tkinter", "pynput", "linux", "desktop"]
@@ -15,7 +16,6 @@ classifiers = [
     "Development Status :: 4 - Beta",
     "Environment :: X11 Applications",
     "Intended Audience :: End Users/Desktop",
-    "License :: OSI Approved :: GNU General Public License v3 or later (GPLv3+)",
     "Operating System :: POSIX :: Linux",
     "Operating System :: MacOS :: MacOS X",
     "Operating System :: Microsoft :: Windows",
@@ -29,7 +29,7 @@ classifiers = [
 ]
 dependencies = [
     "pynput>=1.7,<2",
-    "sv-ttk>=2.0,<3",
+    "sv-ttk>=2.6.1,<3",
 ]
 
 [project.optional-dependencies]
@@ -48,7 +48,7 @@ Homepage = "https://github.com/ThomasMayor/py-autoclick"
 Issues = "https://github.com/ThomasMayor/py-autoclick/issues"
 
 [tool.hatch.build.targets.sdist]
-exclude = ["/docs/showcase*", "/tools"]
+exclude = ["/docs", "/tools"]
 
 [tool.hatch.build.targets.wheel]
 packages = ["pyautoclick"]
@@ -142,31 +142,46 @@ disable_error_code = ["attr-defined", "assignment", "arg-type", "abstract", "uni
 module = "pyautoclick.__main__"
 disable_error_code = ["attr-defined", "arg-type"]
 
-# Core business code: strict
+# Core business code: every check of `mypy --strict` (which cannot be set per
+# module), so that `mypy pyautoclick` enforces it there.
 [[tool.mypy.overrides]]
-module = ["pyautoclick.core.*", "pyautoclick.persistence.*", "pyautoclick.i18n.*", "pyautoclick.services.*"]
+module = [
+    "pyautoclick.core.*",
+    "pyautoclick.persistence.*",
+    "pyautoclick.i18n.*",
+    "pyautoclick.services.*",
+    "pyautoclick.paths",
+    "pyautoclick.logging_config",
+    "pyautoclick.project_info",
+]
+disallow_any_generics = true
+disallow_subclassing_any = true
+disallow_untyped_calls = true
 disallow_untyped_defs = true
 disallow_incomplete_defs = true
+disallow_untyped_decorators = true
 warn_return_any = true
+no_implicit_reexport = true
+strict_equality = true
+extra_checks = true
 
 # ---- Pytest ----
 [tool.pytest.ini_options]
 minversion = "7.0"
+# No coverage here: a run of a few files would fail the gate and leave report
+# files behind. Coverage is measured, and held to `fail_under` below, only by
+# a run that asks for it: `pytest --cov --cov-report=term-missing`. CI must
+# pass `--cov` (plus `--cov-report=xml`): tests/test_smoke.py checks ci.yml.
 addopts = [
     "-ra",
     "--strict-markers",
     "--strict-config",
-    "--cov=pyautoclick",
-    "--cov-report=term-missing",
-    "--cov-report=html",
-    "--cov-report=xml",        # Codecov / GitHub Actions consumption
-    "--cov-fail-under=80",     # gate: any drop below 80% fails CI
 ]
 testpaths = ["tests"]
 markers = [
-    "integration: marks tests as integration (deselect with '-m \"not integration\"')",
-    "linux_only: marks tests requiring Linux (fcntl, AF_UNIX)",
-    "gui: builds the real Tk App; opt-in with PYAUTOCLICK_GUI_TESTS=1 under xvfb-run",
+    "integration: starts other processes (real pynput backend, a nested pytest run, a second instance)",
+    "linux_only: needs Linux and X11 (XTest input, setxkbmap)",
+    "gui: builds the real Tk App; opt-in with PYAUTOCLICK_GUI_TESTS=1 under xvfb-run, then fails without a display",
 ]
 
 [tool.coverage.run]
@@ -179,6 +194,7 @@ omit = [
 [tool.coverage.report]
 precision = 1
 show_missing = true
+fail_under = 80  # the gate of every run with --cov (pytest-cov reads it)
 exclude_lines = [
     "pragma: no cover",
     "raise NotImplementedError",

@@ -7,21 +7,30 @@ children for two-way wiring (callbacks + shared state).
 State ownership: the engine owns runtime state (auto running, holding),
 ``Settings`` owns configuration, and widgets only mirror them (``_tick``).
 Auto mode is started and stopped only through :meth:`App.request_auto`.
+
+Threads: the pynput listeners and the engine loops never call Tk. From another
+thread a Tk call waits for the main loop, and a waiting listener processes no
+further input: the trigger release or the emergency stop would be late. Those
+threads stop the engine directly, then :meth:`App.post` what the window must
+show; the Tk thread polls that queue.
 """
 
 from __future__ import annotations
 
 import gc
 import logging
+import queue
 import time
 import tkinter as tk
+from collections import deque
+from collections.abc import Callable
 from dataclasses import dataclass
 from tkinter import ttk
 from types import TracebackType
 
 from pyautoclick.core.buttons import ACTION_BUTTONS, TRIGGER_BUTTONS, effective_trigger
 from pyautoclick.core.clicker import AutoClicker
-from pyautoclick.core.hotkeys import HotkeyManager
+from pyautoclick.core.hotkeys import HotkeyManager, parse_combo
 from pyautoclick.core.platform_capabilities import PlatformCapabilities, detect
 from pyautoclick.core.single_instance import cleanup_socket
 from pyautoclick.i18n import LANGUAGES, detect_system_language, is_rtl, t
@@ -36,6 +45,8 @@ from pyautoclick.ui.constants import (
     TICK_INTERVAL_MS,
     TITLE_ACTIVE_FORMAT,
     TRANSIENT_STATUS_MS,
+    UI_QUEUE_IDLE_POLL_MS,
+    UI_QUEUE_POLL_MS,
     WINDOW_GEOMETRY,
     WINDOW_MIN_SIZE,
 )
@@ -94,6 +105,12 @@ class App:
         self._title = ""
         self._last_callback_error = ""
         self._transient_status: tuple[str, float] | None = None  # (text, expiry monotonic)
+        self._invalid_combos: list[str] = []
+        self._closed = False
+        self._ui_queue: queue.SimpleQueue[Callable[[], None]] = queue.SimpleQueue()
+        # Only the latest mouse event is shown: at 200 clicks per second the
+        # listener must not queue one window update per event.
+        self._button_events: deque[tuple] = deque(maxlen=1)
 
         root.geometry(WINDOW_GEOMETRY)
         root.minsize(*WINDOW_MIN_SIZE)
@@ -106,6 +123,7 @@ class App:
         # In-window fallback when global hotkeys are unavailable (Wayland, no permission).
         root.bind("<Escape>", lambda _e: self._panic())
         self._tick()
+        self._poll_ui_queue()
 
     def _fix_trigger_collision(self) -> None:
         """On a backend without the stored trigger (macOS has no side buttons),
@@ -223,7 +241,7 @@ class App:
         self._build_ui()
         if current is not None:
             self.notebook.select(self.tabs[current])
-        self._refresh_hotkeys()
+        self._show_hotkeys()
         # The old tabs' Tk variables are now cyclic garbage. Collect them here:
         # finalized on an engine thread, Variable.__del__ would wait for this
         # (Tk) thread, possibly while that thread holds the engine lock.
@@ -272,21 +290,43 @@ class App:
                 "always": True,
             },
         ]
-        invalid = self.hotkey_manager.configure(specs)
-        # Update hotkeys tab error label
+        self._invalid_combos = self.hotkey_manager.configure(specs)
+        self._show_hotkeys()
+
+    def _show_hotkeys(self) -> None:
+        """Fill the labels that list the shortcuts. A UI rebuild calls only this:
+        restarting the keyboard listener would forget the keys held."""
+        s = self.settings
+        invalid = self._invalid_combos
+        problems = [self._t("invalid_combos", x=", ".join(invalid))] if invalid else []
+        # The status bar lists only the shortcuts that will actually fire, each
+        # once: a settings file may give one combination to two actions (the
+        # dialog refuses it, a file edited by hand or saved by 0.5.2 does not).
+        active: list[str] = []
+        seen: list[frozenset[object]] = []
+        for combo in (s.hotkey_auto_toggle, s.hotkey_auto_momentary, s.hotkey_panic):
+            keys = parse_combo(combo.strip()) if combo else None
+            if keys is None:
+                continue
+            if keys in seen:
+                problems.append(self._t("combo_in_use", x=combo.strip()))
+            else:
+                seen.append(keys)
+                active.append(combo)
         hk_tab = self.tabs.get("HotkeysTab")
         if isinstance(hk_tab, HotkeysTab):
-            hk_tab.set_error(self._t("invalid_combos", x=", ".join(invalid)) if invalid else "")
-        # The status bar lists only the shortcuts that will actually fire
-        combos = (s.hotkey_auto_toggle, s.hotkey_auto_momentary, s.hotkey_panic)
-        active = [c for c in combos if c and c.strip() not in invalid]
+            hk_tab.set_error("\n".join(problems))
         if self.status_bar:
             self.status_bar.set_hotkeys(active)
 
     # -------- Auto mode: single entry point --------
 
-    def request_auto(self, on: bool, *, notify: bool = True) -> None:
-        """Start or stop auto mode from any UI control or hotkey (main thread)."""
+    def request_auto(self, on: bool, *, notify: bool = True, generation: int | None = None) -> None:
+        """Start or stop auto mode from any UI control or hotkey (main thread).
+
+        ``generation`` is the engine generation read when a shortcut asked for
+        the start; a stop since then (panic, key released) cancels the start.
+        """
         if not on:
             self._armed = None
             self.clicker.set_auto(False)
@@ -295,7 +335,8 @@ class App:
         if self.clicker.auto_running.is_set():
             return
         self._auto_error = False
-        generation = self.clicker.auto_generation
+        if generation is None:
+            generation = self.clicker.auto_generation
         if self._pointer_over_window() and not self._clicks_go_to_positions():
             self._armed = _ArmedStart(generation, notify, time.monotonic())
         else:
@@ -304,6 +345,9 @@ class App:
 
     def _start_auto(self, generation: int, *, notify: bool) -> None:
         self._armed = None
+        # A number still being typed counts: the rate on screen is the one used.
+        for tab in self.tabs.values():
+            tab.apply_typed_values()
         # A stop or panic since the request (even from a listener thread) wins.
         self.clicker.set_auto(True, expected_generation=generation)
         if notify and self.clicker.auto_running.is_set():
@@ -336,7 +380,9 @@ class App:
         return bool(self.root.tk.call("winfo", "containing", x, y))
 
     def _clicks_go_to_positions(self) -> bool:
-        return self.settings.auto_use_positions and bool(self.clicker.positions)
+        """Read from Settings: a tab changes them, calls ``targets_changed``,
+        and only then hands the change to the engine."""
+        return self.settings.auto_use_positions and bool(self.settings.auto_positions)
 
     def _mirror_auto_state(self) -> None:
         auto_tab = self.tabs.get("AutoTab")
@@ -345,33 +391,97 @@ class App:
             if auto_tab.auto_var.get() != shown:
                 auto_tab.auto_var.set(shown)
 
+    # -------- Other threads -> Tk thread --------
+
+    def post(self, task: Callable[[], None]) -> None:
+        """Have the Tk thread run ``task`` soon. Thread-safe; never waits."""
+        self._ui_queue.put(task)
+
+    def _poll_ui_queue(self) -> None:
+        busy = True
+        try:
+            busy = self._drain_ui_queue() or self._is_active()
+        finally:
+            if not self._closed:
+                delay = UI_QUEUE_POLL_MS if busy else UI_QUEUE_IDLE_POLL_MS
+                self.root.after(delay, self._poll_ui_queue)
+
+    def _drain_ui_queue(self) -> bool:
+        """Run the posted tasks; return whether there was anything to do."""
+        ran = False
+        while not self._closed:
+            try:
+                task = self._ui_queue.get_nowait()
+            except queue.Empty:
+                break
+            ran = True
+            task()
+        if self._closed:
+            return ran
+        try:
+            event = self._button_events.popleft()
+        except IndexError:
+            return ran
+        self._dispatch_button_seen(*event)
+        return True
+
     # -------- Hotkeys (called on the keyboard listener thread) --------
+    # Stops act on the engine right here; starts need the pointer position,
+    # which only the Tk thread can read. Each stop posts a follow-up
+    # (_after_listener_stop).
 
     def _hk_toggle_auto(self) -> None:
-        self.root.after(0, self._toggle_auto_from_hotkey)
+        if self.clicker.auto_running.is_set():
+            self.clicker.set_auto(False)
+            self.post(lambda: self._after_listener_stop(notify_key="notif_auto_stopped"))
+        else:
+            generation = self.clicker.auto_generation
+            self.post(lambda: self._toggle_auto_from_hotkey(generation))
 
-    def _toggle_auto_from_hotkey(self) -> None:
+    def _after_listener_stop(self, *, panic: bool = False, notify_key: str | None = None) -> None:
+        """Finish on the Tk thread a stop a listener thread made.
+
+        Whatever the Tk thread started in between is stopped too (an armed
+        start, a restart by ``_auto_targets_changed``). Nothing else is: a
+        stop bumps the engine generation, and a second one here would cancel
+        the start a shortcut requested after the first (its task comes later
+        in the queue): a hold-to-click key released and pressed again, even
+        several times before this runs, must click again.
+        """
+        self._armed = None
+        if self.clicker.auto_running.is_set():
+            if panic:
+                self.clicker.panic_stop()
+            else:
+                self.clicker.set_auto(False)
+        self._mirror_auto_state()
+        if notify_key:
+            self._maybe_notify(self._t("app_title"), self._t(notify_key))
+
+    def _toggle_auto_from_hotkey(self, generation: int | None = None) -> None:
         if self.clicker.auto_running.is_set():
             self.request_auto(False)
             self._maybe_notify(self._t("app_title"), self._t("notif_auto_stopped"))
         elif self._armed is not None:
             self.request_auto(False)
         else:
-            self.request_auto(True)
+            self.request_auto(True, generation=generation)
 
     def _hk_momentary_press(self) -> None:
-        self.root.after(0, lambda: self.request_auto(True, notify=False))
+        generation = self.clicker.auto_generation
+        self.post(lambda: self.request_auto(True, notify=False, generation=generation))
 
     def _hk_momentary_release(self) -> None:
-        self.root.after(0, lambda: self.request_auto(False))
+        self.clicker.set_auto(False)
+        self.post(self._after_listener_stop)
 
     def _hk_panic(self) -> None:
-        # Stop the engine right here, without waiting for a busy Tk main loop.
-        # panic_stop() also invalidates any armed start (generation check).
+        # panic_stop() also invalidates any armed or posted start (generation check).
         was_active = self._is_active()
         self._armed = None
         self.clicker.panic_stop()
-        self.root.after(0, lambda: self._panic(was_active=was_active))
+        notify_key = "notif_panic" if was_active else None
+        self.post(lambda: self._after_listener_stop(panic=True, notify_key=notify_key))
 
     def _is_active(self) -> bool:
         return (
@@ -380,9 +490,8 @@ class App:
             or self.clicker.holding.is_set()
         )
 
-    def _panic(self, *, was_active: bool | None = None) -> None:
-        if was_active is None:
-            was_active = self._is_active()
+    def _panic(self) -> None:
+        was_active = self._is_active()
         self._armed = None
         self.clicker.panic_stop()
         self._mirror_auto_state()
@@ -392,7 +501,7 @@ class App:
     # -------- Engine -> UI callbacks --------
 
     def _on_button_seen(self, x, y, button, pressed):
-        self.root.after(0, lambda: self._dispatch_button_seen(x, y, button, pressed))
+        self._button_events.append((x, y, button, pressed))
 
     def _dispatch_button_seen(self, x, y, button, pressed):
         test_tab = self.tabs.get("TestTab")
@@ -410,7 +519,7 @@ class App:
                 self._auto_error = True
                 self._maybe_notify(self._t("app_title"), self._t("status_auto_error"))
 
-        self.root.after(0, update)
+        self.post(update)
 
     # -------- Tick --------
 
@@ -485,10 +594,16 @@ class App:
     # -------- Shutdown --------
 
     def _on_close(self) -> None:
+        if self._closed:  # two signals at once, or a signal while the window closes
+            return
+        self._closed = True
         logger.info("shutdown requested, closing app")
         # Each step runs even if an earlier one raised: the clicker shutdown is
         # what releases a held mouse button.
         try:
+            # Closing confirms a number still being typed, as leaving its field does.
+            for tab in self.tabs.values():
+                tab.apply_typed_values()
             self.hotkey_manager.stop()
         finally:
             try:

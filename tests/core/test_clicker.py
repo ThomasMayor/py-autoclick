@@ -11,8 +11,7 @@ compared exactly with what the controller saw.
 from __future__ import annotations
 
 import threading
-import time
-from unittest.mock import MagicMock
+from unittest.mock import MagicMock, patch
 
 import pytest
 from pynput.mouse import Button
@@ -20,6 +19,36 @@ from pynput.mouse import Button
 from pyautoclick.core.clicker import AutoClicker
 
 WAIT_TIMEOUT_S = 5.0
+
+
+class WatchedEvent(threading.Event):
+    """An ``Event`` whose clearing can be waited for.
+
+    The engine tells nobody when a hold ends: without this, a test could only
+    poll ``holding``.
+    """
+
+    def __init__(self) -> None:
+        super().__init__()
+        self._changed = threading.Condition()
+
+    def clear(self) -> None:
+        super().clear()
+        with self._changed:
+            self._changed.notify_all()
+
+    def wait_cleared(self, timeout: float = WAIT_TIMEOUT_S) -> bool:
+        with self._changed:
+            return self._changed.wait_for(lambda: not self.is_set(), timeout)
+
+
+def _watch_holding(clicker: AutoClicker) -> WatchedEvent:
+    """Give the engine a ``holding`` event the test can watch being cleared."""
+    idle = clicker.holding
+    watched = WatchedEvent()
+    clicker.holding = watched
+    idle.set()  # the idle hold loop wakes, finds the new event clear and waits on it
+    return watched
 
 
 @pytest.fixture
@@ -38,16 +67,16 @@ def clicker():
 
 class TestConstruction:
     def test_initial_state_is_idle(self, clicker):
-        assert clicker.holding.is_set() is False
-        assert clicker.auto_running.is_set() is False
-        assert clicker.click_count == 0
-        assert clicker.auto_session_count == 0
+        assert clicker.holding.is_set() is False, "a new engine must not be holding"
+        assert clicker.auto_running.is_set() is False, "a new engine must not run auto mode"
+        assert clicker.click_count == 0, "the click counter starts at 0"
+        assert clicker.auto_session_count == 0, "the session counter starts at 0"
 
     def test_default_callbacks_are_none(self):
         c = AutoClicker()
         try:
-            assert c.on_button_seen is None
-            assert c.on_auto_stopped is None
+            assert c.on_button_seen is None, "no button callback unless one is given"
+            assert c.on_auto_stopped is None, "no stop callback unless one is given"
         finally:
             c.shutdown()
 
@@ -56,19 +85,19 @@ class TestConstruction:
         cb2 = MagicMock()
         c = AutoClicker(on_button_seen=cb1, on_auto_stopped=cb2)
         try:
-            assert c.on_button_seen is cb1
-            assert c.on_auto_stopped is cb2
+            assert c.on_button_seen is cb1, "the button callback given must be kept"
+            assert c.on_auto_stopped is cb2, "the stop callback given must be kept"
         finally:
             c.shutdown()
 
     def test_threads_are_daemons(self, clicker):
         """Loop threads must be daemons so the interpreter can exit."""
-        assert clicker._hold_thread.daemon is True
-        assert clicker._auto_thread.daemon is True
+        assert clicker._hold_thread.daemon is True, "the hold thread must be a daemon"
+        assert clicker._auto_thread.daemon is True, "the auto thread must be a daemon"
 
     def test_mouse_listener_started(self, clicker):
         """The mouse listener handle is captured for later shutdown()."""
-        assert clicker._mouse_listener is not None
+        assert clicker._mouse_listener is not None, "shutdown() needs the listener handle"
 
 
 # ----------------------------------------------------------------------
@@ -78,18 +107,18 @@ class TestConstruction:
 
 class TestHoldEnabled:
     def test_initial_state_enabled(self, clicker):
-        assert clicker.hold_enabled.is_set() is True
+        assert clicker.hold_enabled.is_set() is True, "hold mode is enabled by default"
 
     def test_disabling_clears_holding(self, clicker):
         clicker.holding.set()
         clicker.set_hold_enabled(False)
-        assert clicker.hold_enabled.is_set() is False
+        assert clicker.hold_enabled.is_set() is False, "hold mode must read as disabled"
         assert clicker.holding.is_set() is False, "disabling must stop in-flight hold"
 
     def test_re_enabling_does_not_set_holding(self, clicker):
         clicker.set_hold_enabled(False)
         clicker.set_hold_enabled(True)
-        assert clicker.hold_enabled.is_set() is True
+        assert clicker.hold_enabled.is_set() is True, "hold mode must read as enabled again"
         assert clicker.holding.is_set() is False, "re-enable does not auto-trigger"
 
 
@@ -101,12 +130,12 @@ class TestHoldEnabled:
 class TestMouseTrigger:
     def test_press_of_trigger_sets_holding(self, clicker):
         clicker._on_click(0, 0, clicker._trigger, pressed=True)
-        assert clicker.holding.is_set() is True
+        assert clicker.holding.is_set() is True, "pressing the trigger must start the hold"
 
     def test_release_of_trigger_clears_holding(self, clicker):
         clicker._on_click(0, 0, clicker._trigger, pressed=True)
         clicker._on_click(0, 0, clicker._trigger, pressed=False)
-        assert clicker.holding.is_set() is False
+        assert clicker.holding.is_set() is False, "releasing the trigger must end the hold"
 
     def test_press_of_other_button_does_not_set_holding(self, clicker):
         from pynput.mouse import Button
@@ -114,7 +143,9 @@ class TestMouseTrigger:
         # Use a different button than the trigger
         other = Button.left if clicker._trigger != Button.left else Button.right
         clicker._on_click(0, 0, other, pressed=True)
-        assert clicker.holding.is_set() is False
+        assert clicker.holding.is_set() is False, (
+            "a button other than the trigger must not start the hold"
+        )
 
     def test_no_trigger_configured_never_arms_hold(self):
         c = AutoClicker()
@@ -127,7 +158,18 @@ class TestMouseTrigger:
     def test_disabled_hold_ignores_trigger_press(self, clicker):
         clicker.set_hold_enabled(False)
         clicker._on_click(0, 0, clicker._trigger, pressed=True)
-        assert clicker.holding.is_set() is False
+        assert clicker.holding.is_set() is False, "a disabled hold mode must ignore its trigger"
+
+    def test_changing_the_trigger_while_it_is_held_ends_the_hold(self, clicker):
+        """The release of the old trigger no longer matches: nothing else would end the hold."""
+        clicker._on_click(0, 0, Button.button8, pressed=True)
+
+        clicker.set_trigger(Button.button9)
+        clicker._on_click(0, 0, Button.button8, pressed=False)
+
+        assert clicker.holding.is_set() is False, (
+            "a hold started with the old trigger must end when the trigger changes"
+        )
 
     def test_on_button_seen_called_for_every_event(self):
         seen: list[tuple] = []
@@ -139,7 +181,23 @@ class TestMouseTrigger:
             c._on_click(11, 21, Button.right, pressed=False)
         finally:
             c.shutdown()
-        assert seen == [(10, 20, True), (11, 21, False)]
+        assert seen == [(10, 20, True), (11, 21, False)], (
+            "every mouse event must reach the callback, in order"
+        )
+
+    def test_trigger_state_changes_before_the_ui_callback(self):
+        """A slow UI callback must not delay the stop: at 200 clicks per second
+        the release used to queue behind the callbacks of the app's own clicks."""
+        seen: list[bool] = []
+        c = AutoClicker(on_button_seen=lambda *_event: seen.append(c.holding.is_set()))
+        c.set_trigger(Button.button8)
+        try:
+            c._on_click(0, 0, Button.button8, pressed=True)
+            c._on_click(0, 0, Button.button8, pressed=False)
+        finally:
+            c.shutdown()
+
+        assert seen == [True, False], "hold state must be updated before the callback runs"
 
     def test_callback_exception_does_not_break_listener(self, caplog):
         """A user callback raising must be caught and logged."""
@@ -149,7 +207,7 @@ class TestMouseTrigger:
 
             c._on_click(0, 0, Button.left, pressed=True)
             # Trigger logic still ran (but on the 'left' button, not trigger)
-            assert c.holding.is_set() is False
+            assert c.holding.is_set() is False, "a raising callback must not change the hold state"
         finally:
             c.shutdown()
 
@@ -162,14 +220,14 @@ class TestMouseTrigger:
 class TestAutoMode:
     def test_set_auto_true_sets_event(self, clicker):
         clicker.set_auto(True)
-        assert clicker.auto_running.is_set() is True
+        assert clicker.auto_running.is_set() is True, "set_auto(True) must start auto mode"
 
     def test_set_auto_true_resets_session_counter(self, clicker):
         # Manually bump
         with clicker.lock:
             clicker._auto_session_count = 42
         clicker.set_auto(True)
-        assert clicker.auto_session_count == 0
+        assert clicker.auto_session_count == 0, "a new session counts from 0"
 
     def test_set_auto_true_while_running_keeps_session(self, clicker):
         clicker.set_auto(True)
@@ -215,7 +273,10 @@ class TestAutoMode:
     def test_raising_stop_callback_does_not_kill_the_engine(self, caplog):
         """A UI callback failing (e.g. Tk already gone) must not break auto mode."""
 
+        reported = threading.Event()
+
         def boom(reason: str) -> None:
+            reported.set()
             raise RuntimeError("main thread is not in main loop")
 
         c = _fast(AutoClicker(on_auto_stopped=boom))
@@ -224,8 +285,8 @@ class TestAutoMode:
         c.set_auto_click_limit(1)
         try:
             c.set_auto(True)
-            assert ctl.released.wait(WAIT_TIMEOUT_S), "first session never clicked"
-            assert _wait_until(lambda: not c.auto_running.is_set()), "limit must stop auto"
+            assert reported.wait(WAIT_TIMEOUT_S), "the limit stop was never reported"
+            assert c.auto_running.is_set() is False, "the limit must stop auto mode"
             c.set_auto(True)
             reached = ctl.reached.wait(WAIT_TIMEOUT_S)
         finally:
@@ -237,7 +298,7 @@ class TestAutoMode:
     def test_set_auto_false_clears_event(self, clicker):
         clicker.set_auto(True)
         clicker.set_auto(False)
-        assert clicker.auto_running.is_set() is False
+        assert clicker.auto_running.is_set() is False, "set_auto(False) must stop auto mode"
 
     def test_set_auto_false_invokes_user_callback(self):
         events: list[str] = []
@@ -250,14 +311,14 @@ class TestAutoMode:
             c.set_auto(False)
         finally:
             c.shutdown()
-        assert events == ["user"]
+        assert events == ["user"], "a user stop must be reported once with reason 'user'"
 
     def test_panic_clears_both_modes(self, clicker):
         clicker.set_auto(True)
         clicker.holding.set()
         clicker.panic_stop()
-        assert clicker.auto_running.is_set() is False
-        assert clicker.holding.is_set() is False
+        assert clicker.auto_running.is_set() is False, "panic must stop auto mode"
+        assert clicker.holding.is_set() is False, "panic must end the hold"
 
     def test_panic_invokes_user_callback_with_panic_reason(self):
         events: list[str] = []
@@ -266,7 +327,7 @@ class TestAutoMode:
             c.panic_stop()
         finally:
             c.shutdown()
-        assert events == ["panic"]
+        assert events == ["panic"], "panic is reported even when nothing ran"
 
 
 # ----------------------------------------------------------------------
@@ -276,27 +337,29 @@ class TestAutoMode:
 
 class TestPositions:
     def test_initial_positions_empty(self, clicker):
-        assert clicker.positions == []
+        assert clicker.positions == [], "a new engine has no saved position"
 
     def test_add_position(self, clicker):
         clicker.add_position((100, 200))
         clicker.add_position((300, 400))
-        assert clicker.positions == [(100, 200), (300, 400)]
+        assert clicker.positions == [(100, 200), (300, 400)], (
+            "positions are kept in the order added"
+        )
 
     def test_remove_position(self, clicker):
         clicker.set_positions([(1, 1), (2, 2), (3, 3)])
         clicker.remove_position(1)
-        assert clicker.positions == [(1, 1), (3, 3)]
+        assert clicker.positions == [(1, 1), (3, 3)], "only the position at the index must go"
 
     def test_remove_position_out_of_range_is_noop(self, clicker):
         clicker.set_positions([(1, 1)])
         clicker.remove_position(99)
-        assert clicker.positions == [(1, 1)]
+        assert clicker.positions == [(1, 1)], "an index out of range must remove nothing"
 
     def test_clear_positions(self, clicker):
         clicker.set_positions([(1, 1), (2, 2)])
         clicker.clear_positions()
-        assert clicker.positions == []
+        assert clicker.positions == [], "clear_positions must empty the list"
 
     def test_positions_property_returns_snapshot(self, clicker):
         """Mutating the returned list must not affect the engine's state."""
@@ -305,11 +368,21 @@ class TestPositions:
         snap.append((99, 99))
         assert clicker.positions == [(1, 1)], "snapshot must be a copy"
 
+    @pytest.mark.parametrize(
+        ("given", "kept"),
+        [((40_000, -40_000), (32_767, -32_768)), ((-5, 12), (-5, 12))],
+    )
+    def test_positions_are_kept_within_what_the_backend_can_move_to(self, clicker, given, kept):
+        clicker.set_positions([given])
+        clicker.add_position(given)
+
+        assert clicker.positions == [kept, kept], "an out-of-range move would stop auto mode"
+
     def test_set_positions_resets_index(self, clicker):
         clicker.set_positions([(1, 1), (2, 2)])
         clicker._pos_idx = 5
         clicker.set_positions([(3, 3)])
-        assert clicker._pos_idx == 0
+        assert clicker._pos_idx == 0, "a new list starts again at its first position"
 
 
 # ----------------------------------------------------------------------
@@ -331,7 +404,7 @@ class TestNumericSetters:
     )
     def test_setter_updates_attribute(self, clicker, attr, setter, value):
         getattr(clicker, setter)(value)
-        assert getattr(clicker, attr) == value
+        assert getattr(clicker, attr) == value, "the setter must store an in-range value unchanged"
 
     @pytest.mark.parametrize(
         "attr,setter,value,expected",
@@ -352,9 +425,9 @@ class TestNumericSetters:
 
     def test_set_use_positions(self, clicker):
         clicker.set_use_positions(True)
-        assert clicker._use_positions is True
+        assert clicker._use_positions is True, "set_use_positions(True) must turn the option on"
         clicker.set_use_positions(False)
-        assert clicker._use_positions is False
+        assert clicker._use_positions is False, "set_use_positions(False) must turn the option off"
 
 
 # ----------------------------------------------------------------------
@@ -367,7 +440,7 @@ class TestClickCount:
         with clicker.lock:
             clicker._click_count = 999
         clicker.reset_click_count()
-        assert clicker.click_count == 0
+        assert clicker.click_count == 0, "the counter must be back at 0"
 
 
 # ----------------------------------------------------------------------
@@ -385,7 +458,7 @@ class TestShutdown:
     def test_shutdown_sets_stop_event(self):
         c = AutoClicker()
         c.shutdown()
-        assert c._stop_event.is_set() is True
+        assert c._stop_event.is_set() is True, "shutdown() must set the stop event the loops watch"
 
     def test_shutdown_leaves_no_mode_marked_running(self):
         c = AutoClicker()
@@ -399,14 +472,63 @@ class TestShutdown:
         c = AutoClicker()
         listener = c._mouse_listener
         c.shutdown()
-        # The fake listener tracks _stopped; the real one's stop() returns None
-        if hasattr(listener, "_stopped"):
-            assert listener._stopped is True
+        assert listener._stopped is True, "shutdown() must stop the mouse listener"
 
     def test_shutdown_idempotent(self):
         c = AutoClicker()
+        listener = c._mouse_listener
         c.shutdown()
-        c.shutdown()  # must not raise
+
+        with patch.object(listener, "stop") as second_stop:
+            c.shutdown()
+
+        assert second_stop.call_count == 0, "a second shutdown() must not stop the listener again"
+        assert c._stop_event.is_set(), "the engine stays shut down"
+
+
+class TestShutdownWhenTheListenerStopFails:
+    """pynput's ``Listener.stop()`` can raise: on Python 3.14 its xorg backend
+    raises AttributeError when stopped right after ``start()``. The fake
+    listener never fails, so its ``stop`` is made to raise here."""
+
+    STOP_ERRORS = (
+        AttributeError("'Listener' object has no attribute '_display_record'"),
+        RuntimeError("listener thread not started"),
+        OSError("X connection broken"),
+    )
+
+    @pytest.mark.parametrize("error", STOP_ERRORS, ids=lambda e: type(e).__name__)
+    def test_shutdown_still_joins_the_loops(self, error, caplog):
+        c = AutoClicker()
+        c.set_auto(True)
+
+        with patch.object(c._mouse_listener, "stop", side_effect=error) as stop:
+            c.shutdown()
+
+        assert stop.call_count == 1, "precondition: the failing stop() was called"
+        assert not c._hold_thread.is_alive(), "the hold thread must be joined all the same"
+        assert not c._auto_thread.is_alive(), "the auto thread must be joined all the same"
+        assert c.auto_running.is_set() is False, "nothing may read as running afterwards"
+        assert c.holding.is_set() is False, "nothing may read as holding afterwards"
+        assert any("mouse listener" in r.getMessage() for r in caplog.records), (
+            "the failed stop must leave a trace in the log"
+        )
+
+    @pytest.mark.parametrize("error", STOP_ERRORS, ids=lambda e: type(e).__name__)
+    def test_shutdown_still_releases_a_held_button(self, error):
+        """Closing the app must wait for the release even if the listener cannot stop."""
+        c = _fast(AutoClicker())
+        ctl = RecordingController(target=99)
+        c.controller = ctl
+        c.set_auto_press_ms(60_000)
+        c.set_auto(True)
+        assert ctl.pressed.wait(WAIT_TIMEOUT_S), "auto loop never pressed"
+
+        with patch.object(c._mouse_listener, "stop", side_effect=error):
+            c.shutdown()
+
+        assert ctl.kinds() == ["press", "release"], "the held button must be released"
+        assert not c._auto_thread.is_alive(), "shutdown() must have waited for the release"
 
 
 # ----------------------------------------------------------------------
@@ -502,6 +624,49 @@ class StopRecorder:
             return self._cond.wait_for(lambda: len(self.reasons) >= n, timeout=WAIT_TIMEOUT_S)
 
 
+class RecordingStop(threading.Event):
+    """The engine's stop event, recording its timed waits: the pauses between hold clicks."""
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.waits: list[float] = []
+        self.recorded = threading.Event()
+
+    def wait(self, timeout: float | None = None) -> bool:
+        if timeout is not None:
+            self.waits.append(timeout)
+            self.recorded.set()
+        return super().wait(timeout)
+
+
+class RecordingCondition(threading.Condition):
+    """The engine's wake-up condition, recording the waits of auto mode: press, then interval."""
+
+    def __init__(self, lock: threading.RLock) -> None:
+        super().__init__(lock)
+        self.waits: list[float | None] = []
+        self.recorded = threading.Event()
+
+    def wait_for(self, predicate, timeout=None):
+        self.waits.append(timeout)
+        if len(self.waits) >= 2:
+            self.recorded.set()
+        return super().wait_for(predicate, timeout)
+
+
+@pytest.fixture
+def drawn_jitter(monkeypatch):
+    """``random.uniform`` always draws its upper bound; returns the bounds it was asked for."""
+    asked: list[tuple[float, float]] = []
+
+    def uniform(low: float, high: float) -> float:
+        asked.append((low, high))
+        return high
+
+    monkeypatch.setattr("random.uniform", uniform)
+    return asked
+
+
 def _stop_and_join(clicker: AutoClicker) -> None:
     """Shut down and wait for both loops, so no iteration is still in flight."""
     clicker.shutdown()
@@ -563,26 +728,33 @@ class TestHoldLoop:
         assert fast_clicker.click_count == 0, "click_count must stay at 0"
 
     def test_waits_one_cps_period_between_clicks(self, fast_clicker):
-        waits: list[float | None] = []
-        recorded = threading.Event()
-
-        class RecordingStop(threading.Event):
-            def wait(self, timeout: float | None = None) -> bool:
-                if timeout is not None:
-                    waits.append(timeout)
-                    recorded.set()
-                return super().wait(timeout)
-
-        fast_clicker._stop_event = RecordingStop()
+        stop = RecordingStop()
+        fast_clicker._stop_event = stop
         fast_clicker.controller = RecordingController(target=1)
         fast_clicker.set_cps(40)
 
         fast_clicker.holding.set()
-        got = recorded.wait(WAIT_TIMEOUT_S)
+        got = stop.recorded.wait(WAIT_TIMEOUT_S)
         _stop_and_join(fast_clicker)
 
         assert got, "hold loop never waited between clicks"
-        assert waits[0] == pytest.approx(1 / 40), "40 cps means 25 ms between clicks"
+        assert stop.waits[0] == pytest.approx(1 / 40), "40 cps means 25 ms between clicks"
+
+    def test_period_varies_by_the_hold_jitter(self, fast_clicker, drawn_jitter):
+        stop = RecordingStop()
+        fast_clicker._stop_event = stop
+        fast_clicker.controller = RecordingController(target=1)
+        fast_clicker.set_cps(40)
+        fast_clicker.set_hold_jitter_ms(7)
+        fast_clicker.set_auto_jitter_ms(9)
+
+        fast_clicker.holding.set()
+        got = stop.recorded.wait(WAIT_TIMEOUT_S)
+        _stop_and_join(fast_clicker)
+
+        assert got, "hold loop never waited between clicks"
+        assert stop.waits[0] == pytest.approx(0.032), "25 ms period plus the 7 ms drawn"
+        assert set(drawn_jitter) == {(-7, 7)}, "each draw spans the hold jitter, both ways"
 
     def test_no_click_after_panic_even_if_the_loop_was_past_its_wait(self, fast_clicker):
         """panic_stop() lands after holding.wait() returned but before the click."""
@@ -622,9 +794,10 @@ class TestHoldLoop:
     def test_failed_release_disarms_hold_and_is_logged_critical(self, fast_clicker, caplog):
         ctl = RecordingController(target=1, fail=frozenset({"release"}))
         fast_clicker.controller = ctl
+        holding = _watch_holding(fast_clicker)
 
         fast_clicker.holding.set()
-        cleared = _wait_until(lambda: not fast_clicker.holding.is_set())
+        cleared = holding.wait_cleared()
         _stop_and_join(fast_clicker)
 
         assert cleared, "a failed release must disarm hold mode"
@@ -633,9 +806,10 @@ class TestHoldLoop:
     def test_backend_error_releases_hold_and_keeps_thread(self, fast_clicker):
         ctl = RecordingController(target=1, fail=frozenset({"press"}))
         fast_clicker.controller = ctl
+        holding = _watch_holding(fast_clicker)
 
         fast_clicker.holding.set()
-        cleared = _wait_until(lambda: not fast_clicker.holding.is_set())
+        cleared = holding.wait_cleared()
         alive = fast_clicker._hold_thread.is_alive()
         ctl.fail.clear()
         fast_clicker.holding.set()
@@ -645,17 +819,6 @@ class TestHoldLoop:
         assert cleared, "a failed click must disarm hold mode"
         assert alive, "the hold thread must survive a backend error"
         assert reached, "hold mode must work again on the next trigger press"
-
-
-def _wait_until(predicate, timeout: float = WAIT_TIMEOUT_S) -> bool:
-    """Poll ``predicate`` until true or ``timeout``, for state that has no event to wait on."""
-    tick = threading.Event()
-    deadline = time.monotonic() + timeout
-    while time.monotonic() < deadline:
-        if predicate():
-            return True
-        tick.wait(0.005)
-    return predicate()
 
 
 class TestAutoLoop:
@@ -677,27 +840,37 @@ class TestAutoLoop:
         assert fast_clicker.auto_session_count == releases, "session count must match clicks"
 
     def test_waits_press_then_interval(self, fast_clicker):
-        waits: list[float | None] = []
-        recorded = threading.Event()
-
-        class RecordingCondition(threading.Condition):
-            def wait_for(self, predicate, timeout=None):
-                waits.append(timeout)
-                if len(waits) >= 2:
-                    recorded.set()
-                return super().wait_for(predicate, timeout)
-
-        fast_clicker._wake = RecordingCondition(fast_clicker.lock)
+        wake = RecordingCondition(fast_clicker.lock)
+        fast_clicker._wake = wake
         fast_clicker.controller = RecordingController(target=1)
         fast_clicker.set_auto_press_ms(30)
         fast_clicker.set_auto_interval_ms(70)
 
         fast_clicker.set_auto(True)
-        got = recorded.wait(WAIT_TIMEOUT_S)
+        got = wake.recorded.wait(WAIT_TIMEOUT_S)
         _stop_and_join(fast_clicker)
 
         assert got, "auto loop never waited"
-        assert waits[:2] == [pytest.approx(0.03), pytest.approx(0.07)], "press then interval"
+        assert wake.waits[:2] == [pytest.approx(0.03), pytest.approx(0.07)], "press then interval"
+
+    def test_press_and_interval_vary_by_the_auto_jitter(self, fast_clicker, drawn_jitter):
+        wake = RecordingCondition(fast_clicker.lock)
+        fast_clicker._wake = wake
+        fast_clicker.controller = RecordingController(target=1)
+        fast_clicker.set_auto_press_ms(30)
+        fast_clicker.set_auto_interval_ms(70)
+        fast_clicker.set_auto_jitter_ms(9)
+        fast_clicker.set_hold_jitter_ms(7)
+
+        fast_clicker.set_auto(True)
+        got = wake.recorded.wait(WAIT_TIMEOUT_S)
+        _stop_and_join(fast_clicker)
+
+        assert got, "auto loop never waited"
+        assert wake.waits[:2] == [pytest.approx(0.039), pytest.approx(0.079)], (
+            "press and interval are each longer by the 9 ms drawn"
+        )
+        assert drawn_jitter[:2] == [(-9, 9), (-9, 9)], "each draw spans the auto jitter, both ways"
 
     def test_stops_at_limit_and_reports_reason(self, reporting_clicker, stops):
         ctl = RecordingController(target=3)
@@ -760,6 +933,19 @@ class TestAutoLoop:
 
         assert reached, "auto loop never completed 2 clicks"
         assert ctl.of_kind("move") == [], "no cursor move without positions"
+
+    def test_ignores_saved_positions_when_the_option_is_off(self, fast_clicker):
+        ctl = RecordingController(target=2)
+        fast_clicker.controller = ctl
+        fast_clicker.set_positions([(10, 20), (30, 40)])
+        fast_clicker.set_use_positions(False)
+
+        fast_clicker.set_auto(True)
+        reached = ctl.reached.wait(WAIT_TIMEOUT_S)
+        _stop_and_join(fast_clicker)
+
+        assert reached, "auto loop never completed 2 clicks"
+        assert ctl.of_kind("move") == [], "saved positions are used only when the option is on"
 
 
 class TestAutoStopGuarantees:
@@ -847,8 +1033,32 @@ class TestAutoStopGuarantees:
 
         assert not fast_clicker._auto_thread.is_alive(), "a 10 min interval must not delay exit"
 
-    def test_no_cursor_move_once_stopped(self, fast_clicker):
-        """A stop landing before the move must not jump the cursor."""
+    @pytest.mark.parametrize("stop", ["panic_stop", "user_stop", "shutdown"])
+    def test_iteration_past_its_snapshot_does_not_move_the_cursor(self, stop):
+        """The stop lands after the loop read its settings and before it moves:
+        the click is given the generation of a session that has ended."""
+        c = AutoClicker()
+        ctl = RecordingController(target=99)
+        c.controller = ctl
+        c.set_auto(True)
+        snapshot = c.auto_generation
+        if stop == "panic_stop":
+            c.panic_stop()
+        elif stop == "user_stop":
+            c.set_auto(False)
+        else:
+            c.shutdown()
+
+        try:
+            clicked = c._auto_click(snapshot, Button.left, (10, 20), 0.0)
+        finally:
+            _stop_and_join(c)
+
+        assert clicked is False, "a click of an ended session must report that it did nothing"
+        assert ctl.of_kind("move") == [], "the cursor must not jump once the stop has returned"
+
+    def test_no_further_position_is_visited_once_stopped(self, fast_clicker):
+        """A stop landing during a click: the loop must not go on to the next position."""
         gate = threading.Event()
         ctl = RecordingController(target=99, press_gate=gate)
         fast_clicker.controller = ctl
@@ -875,14 +1085,16 @@ class TestAutoStopGuarantees:
             def position(self, pos: tuple[int, int]) -> None:
                 self._record("move", pos)
                 fast_clicker.set_auto(False)
+                moved.set()
 
+        moved = threading.Event()
         ctl = StopOnMove(target=1)
         fast_clicker.controller = ctl
         fast_clicker.set_positions([(10, 20)])
         fast_clicker.set_use_positions(True)
 
         fast_clicker.set_auto(True)
-        assert _wait_until(lambda: ctl.kinds() == ["move"]), "the loop never moved"
+        assert moved.wait(WAIT_TIMEOUT_S), "the loop never moved"
         _stop_and_join(fast_clicker)
 
         assert ctl.kinds() == ["move"], "a stop during the move must prevent the press"
@@ -930,9 +1142,11 @@ class TestEngineNeverHoldsItsLockOutward:
 
     def test_lock_is_free_during_controller_calls_and_callbacks(self):
         held_during: list[str] = []
+        probed: set[str] = set()
         holder: dict[str, AutoClicker] = {}
 
         def probe(where: str) -> None:
+            probed.add(where)
             got: list[bool] = []
 
             def try_lock() -> None:  # acquire and release on the same (helper) thread
@@ -948,6 +1162,15 @@ class TestEngineNeverHoldsItsLockOutward:
                 held_during.append(where)
 
         class ProbingController(RecordingController):
+            @property
+            def position(self) -> tuple[int, int]:
+                return (0, 0)
+
+            @position.setter
+            def position(self, pos: tuple[int, int]) -> None:
+                probe("move")
+                self._record("move", pos)
+
             def press(self, button: object) -> None:
                 probe("press")
                 super().press(button)
@@ -968,17 +1191,22 @@ class TestEngineNeverHoldsItsLockOutward:
             )
         )
         holder["c"] = c
-        ctl = ProbingController(target=1)
+        ctl = ProbingController(target=2)
         c.controller = ctl
+        c.set_positions([(10, 20)])
+        c.set_use_positions(True)
         c.set_auto_click_limit(1)
         c.set_auto(True)
         stopped = stops.wait_count(1)
         c.holding.set()
-        hold_clicked = _wait_until(lambda: len(ctl.of_kind("release")) >= 2)
+        hold_clicked = ctl.reached.wait(WAIT_TIMEOUT_S)
         c._on_click(0, 0, Button.left, pressed=True)
-        c.shutdown()
+        _stop_and_join(c)
 
         assert stopped and hold_clicked, "both loops must have run"
+        assert probed == {"move", "press", "release", "on_auto_stopped", "on_button_seen"}, (
+            "every outward call must have been probed"
+        )
         assert held_during == [], f"engine lock held during: {held_during}"
 
 
